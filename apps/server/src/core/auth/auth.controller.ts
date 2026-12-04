@@ -19,6 +19,7 @@ import { LoginDto } from './dto/login.dto';
 import { AuthService } from './services/auth.service';
 import { SessionService } from '../session/session.service';
 import { SetupGuard } from './guards/setup.guard';
+import { MpassPasswordAuthGuard } from './mpass/mpass-password-auth.guard';
 import { EnvironmentService } from '../../integrations/environment/environment.service';
 import { CreateAdminUserDto } from './dto/create-admin-user.dto';
 import { ChangePasswordDto } from './dto/change-password.dto';
@@ -52,6 +53,7 @@ export class AuthController {
     @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
   ) {}
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(
@@ -119,7 +121,7 @@ export class AuthController {
   }
 
   @SkipThrottle({ [AUTH_THROTTLER]: true })
-  @UseGuards(JwtAuthGuard)
+  @UseGuards(JwtAuthGuard, MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('change-password')
   async changePassword(
@@ -137,6 +139,7 @@ export class AuthController {
     );
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('forgot-password')
   async forgotPassword(
@@ -147,6 +150,7 @@ export class AuthController {
     return this.authService.forgotPassword(forgotPasswordDto, workspace);
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('password-reset')
   async passwordReset(
@@ -173,6 +177,7 @@ export class AuthController {
     };
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('verify-token')
   async verifyResetToken(

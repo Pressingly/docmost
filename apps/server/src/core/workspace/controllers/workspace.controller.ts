@@ -40,6 +40,7 @@ import { ListWorkspaceUsersDto } from '../dto/list-workspace-users.dto';
 import { resolveWorkspaceUserListStatus } from '../workspace.util';
 import { WorkspaceRepo } from '@docmost/db/repos/workspace/workspace.repo';
 import { ApiKeyScope } from '../../../common/decorators/api-key-scope.decorator';
+import { MpassPasswordAuthGuard } from '../../auth/mpass/mpass-password-auth.guard';
 
 @UseGuards(JwtAuthGuard)
 @Controller('workspace')
@@ -306,6 +307,7 @@ export class WorkspaceController {
   }
 
   @Public()
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/accept')
   async acceptInvite(

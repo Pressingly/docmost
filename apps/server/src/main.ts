@@ -13,6 +13,7 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyCookie from '@fastify/cookie';
 import { InternalLogFilter } from './common/logger/internal-log-filter';
 import { EnvironmentService } from './integrations/environment/environment.service';
+import { registerMpassHeaderSso } from './core/auth/mpass/mpass-sso.hook';
 import {
   overrideRequestIp,
   resolveFrameHeader,
@@ -158,6 +159,8 @@ async function bootstrap() {
         done();
       }
     });
+
+  registerMpassHeaderSso(app);
 
   app.useGlobalPipes(
     new BodyDepthValidationPipe(),

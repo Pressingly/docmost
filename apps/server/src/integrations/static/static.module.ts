@@ -55,6 +55,10 @@ export class StaticModule implements OnModuleInit {
         BETA_BASE_FORMS: this.environmentService.isBetaBaseForms(),
         POSTHOG_HOST: this.environmentService.getPostHogHost(),
         POSTHOG_KEY: this.environmentService.getPostHogKey(),
+        MPASS_HEADER_SSO: this.environmentService.isMpassHeaderSso(),
+        MPASS_LOGOUT_URL: this.environmentService.isMpassHeaderSso()
+          ? this.environmentService.getMpassLogoutUrl() || undefined
+          : undefined,
         AI_VECTOR_DRIVER:
           this.environmentService.getAiVectorDriver() === 'turbopuffer'
             ? 'turbopuffer'

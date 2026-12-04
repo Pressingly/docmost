@@ -1,0 +1,147 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { FastifyReply, FastifyRequest } from 'fastify';
+import { WorkspaceRepo } from '@docmost/db/repos/workspace/workspace.repo';
+import { UserRepo } from '@docmost/db/repos/user/user.repo';
+import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
+import { Workspace } from '@docmost/db/types/entity.types';
+import { EnvironmentService } from '../../../integrations/environment/environment.service';
+import { TokenService } from '../services/token.service';
+import { SessionService } from '../../session/session.service';
+import { JwtPayload, JwtType } from '../dto/jwt-payload';
+import { isUserDisabled } from '../../../common/helpers';
+import { HeaderBag, readMpassIdentity } from './mpass-identity';
+import { MpassAccountService } from './mpass-account.service';
+import {
+  AUTH_COOKIE,
+  CurrentSession,
+  isSameUser,
+  shouldHandleRequest,
+} from './mpass-session.util';
+
+@Injectable()
+export class MpassSessionService {
+  private readonly logger = new Logger(MpassSessionService.name);
+
+  constructor(
+    private readonly environmentService: EnvironmentService,
+    private readonly workspaceRepo: WorkspaceRepo,
+    private readonly userRepo: UserRepo,
+    private readonly userSessionRepo: UserSessionRepo,
+    private readonly tokenService: TokenService,
+    private readonly sessionService: SessionService,
+    private readonly accountService: MpassAccountService,
+  ) {}
+
+  async handle(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+    if (!shouldHandleRequest(request.url, request.headers)) return;
+
+    const identity = readMpassIdentity(
+      request.headers as HeaderBag,
+      this.environmentService.getMpassEdgeSecret(),
+    );
+    if (!identity) return;
+
+    const workspace = await this.resolveWorkspace(request);
+    if (!workspace) return;
+
+    const current = await this.readCurrentSession(
+      request.cookies?.[AUTH_COOKIE],
+      workspace.id,
+    );
+    const linkedUserId = await this.accountService.findLinkedUserId(
+      identity.sub,
+      workspace.id,
+    );
+    if (isSameUser(current, linkedUserId)) return;
+
+    const resolution = await this.accountService.resolveUser(
+      identity,
+      workspace,
+    );
+    if (resolution.kind === 'user' && isSameUser(current, resolution.user.id)) {
+      return;
+    }
+
+    if (current) {
+      await this.sessionService.revokeSession(
+        current.sessionId,
+        current.userId,
+        workspace.id,
+      );
+    }
+
+    if (resolution.kind === 'refused') {
+      this.clearAuthCookie(reply, request);
+      reply.code(403).send({
+        statusCode: 403,
+        error: 'Forbidden',
+        message: 'Your mPass account cannot access this workspace.',
+      });
+      return;
+    }
+
+    const token = await this.sessionService.createSessionAndToken(
+      resolution.user,
+    );
+    await this.userRepo.updateLastLogin(resolution.user.id, workspace.id);
+    this.setAuthCookie(reply, request, token);
+    this.logger.log(
+      `mPass session issued for user ${resolution.user.id} (sub ${identity.sub})`,
+    );
+  }
+
+  private async resolveWorkspace(
+    request: FastifyRequest,
+  ): Promise<Workspace | null> {
+    const attached = (request.raw as any).workspace as Workspace | undefined;
+    if (attached) return attached;
+    return (await this.workspaceRepo.findFirst()) ?? null;
+  }
+
+  async readCurrentSession(
+    token: string | undefined,
+    workspaceId: string,
+  ): Promise<CurrentSession | null> {
+    if (!token) return null;
+
+    let payload: JwtPayload;
+    try {
+      payload = await this.tokenService.verifyJwt(token, JwtType.ACCESS);
+    } catch {
+      return null;
+    }
+    if (payload.workspaceId !== workspaceId || !payload.sessionId) return null;
+
+    const [session, user] = await Promise.all([
+      this.userSessionRepo.findActiveById(payload.sessionId),
+      this.userRepo.findById(payload.sub, workspaceId),
+    ]);
+    const sessionMatches =
+      session?.userId === payload.sub && session?.workspaceId === workspaceId;
+    if (!sessionMatches || !user || isUserDisabled(user)) return null;
+
+    return { userId: payload.sub, sessionId: payload.sessionId };
+  }
+
+  private setAuthCookie(
+    reply: FastifyReply,
+    request: FastifyRequest,
+    token: string,
+  ) {
+    reply.setCookie(AUTH_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      path: '/',
+      expires: this.environmentService.getCookieExpiresIn(),
+      secure: this.environmentService.isHttps(),
+    });
+    // The guard on this same request reads request.cookies, not the Set-Cookie header.
+    request.cookies = { ...request.cookies, [AUTH_COOKIE]: token };
+  }
+
+  private clearAuthCookie(reply: FastifyReply, request: FastifyRequest) {
+    reply.clearCookie(AUTH_COOKIE, { path: '/' });
+    const { [AUTH_COOKIE]: _dropped, ...rest } = request.cookies ?? {};
+    request.cookies = rest;
+  }
+}

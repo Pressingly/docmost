@@ -223,6 +223,20 @@ export class EnvironmentService {
     return !this.isCloud();
   }
 
+  isMpassHeaderSso(): boolean {
+    return (
+      this.getConfigValue('MPASS_HEADER_SSO', 'false').toLowerCase() === 'true'
+    );
+  }
+
+  getMpassEdgeSecret(): string {
+    return this.getConfigValue('MPASS_EDGE_SECRET', '');
+  }
+
+  getMpassLogoutUrl(): string {
+    return this.getConfigValue('MPASS_LOGOUT_URL', '');
+  }
+
   getStripePublishableKey(): string {
     return this.getConfigValue('STRIPE_PUBLISHABLE_KEY');
   }
