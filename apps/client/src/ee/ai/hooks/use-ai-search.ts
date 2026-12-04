@@ -1,46 +1,38 @@
-import { useMutation, UseMutationResult } from "@tanstack/react-query";
-import { useState, useCallback } from "react";
-import { aiAnswers, IAiSearchResponse } from "@/ee/ai/services/ai-search-service.ts";
-import { IPageSearchParams } from "@/features/search/types/search.types.ts";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import { noop } from "@/ee/stub-utils.ts";
 
-// @ts-ignore
-interface UseAiSearchResult extends UseMutationResult<IAiSearchResponse, Error, IPageSearchParams> {
+export type AiSearchSource = {
+  pageId: string;
+  title: string;
+};
+
+export type AiSearchResponse = {
+  answer: string;
+  sources: AiSearchSource[];
+};
+
+export type AiSearchState = {
+  data: AiSearchResponse | undefined;
+  isPending: boolean;
+  mutate: (params: unknown) => void;
+  reset: () => void;
+  error: Error | null;
   streamingAnswer: string;
-  streamingSources: any[];
+  streamingSources: AiSearchSource[];
   clearStreaming: () => void;
-}
+};
 
-export function useAiSearch(): UseAiSearchResult {
-  const [streamingAnswer, setStreamingAnswer] = useState("");
-  const [streamingSources, setStreamingSources] = useState<any[]>([]);
+const IDLE_AI_SEARCH: AiSearchState = {
+  data: undefined,
+  isPending: false,
+  mutate: noop,
+  reset: noop,
+  error: null,
+  streamingAnswer: "",
+  streamingSources: [],
+  clearStreaming: noop,
+};
 
-  const clearStreaming = useCallback(() => {
-    setStreamingAnswer("");
-    setStreamingSources([]);
-  }, []);
-
-  const mutation = useMutation({
-    mutationFn: async (params: IPageSearchParams & { contentType?: string }) => {
-      setStreamingAnswer("");
-      setStreamingSources([]);
-
-      const { contentType, ...apiParams } = params;
-
-      return await aiAnswers(apiParams, (chunk) => {
-        if (chunk.content) {
-          setStreamingAnswer((prev) => prev + chunk.content);
-        }
-        if (chunk.sources) {
-          setStreamingSources(chunk.sources);
-        }
-      });
-    },
-  });
-
-  return {
-    ...mutation,
-    streamingAnswer,
-    streamingSources,
-    clearStreaming,
-  };
+export function useAiSearch(): AiSearchState {
+  return IDLE_AI_SEARCH;
 }

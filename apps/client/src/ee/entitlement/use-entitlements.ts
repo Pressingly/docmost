@@ -1,13 +1,13 @@
-import { useQuery, UseQueryResult } from "@tanstack/react-query";
-import { getEntitlements } from "./entitlement-service";
-import { Entitlements } from "./entitlement.types";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import {
+  NO_ENTITLEMENTS,
+  type Entitlements,
+} from "@/ee/entitlement/entitlement-atom";
 
-export function useEntitlements(enabled = true): UseQueryResult<Entitlements> {
+export function useEntitlements(): UseQueryResult<Entitlements, Error> {
   return useQuery({
     queryKey: ["entitlements"],
-    queryFn: getEntitlements,
-    enabled,
-    retryOnMount: false,
-    staleTime: 5 * 60 * 1000,
+    queryFn: async () => NO_ENTITLEMENTS,
   });
 }

@@ -74,12 +74,6 @@ const groupedData: DataGroup[] = [
         path: "/settings/account/preferences",
       },
       {
-        label: "API keys",
-        icon: IconKey,
-        path: "/settings/account/api-keys",
-        feature: Feature.API_KEYS,
-      },
-      {
         label: "Connections",
         icon: IconPlug,
         path: "/settings/account/connections",
@@ -92,20 +86,6 @@ const groupedData: DataGroup[] = [
     items: [
       { label: "General", icon: IconSettings, path: "/settings/workspace" },
       { label: "Members", icon: IconUsers, path: "/settings/members" },
-      {
-        label: "Billing",
-        icon: IconCoin,
-        path: "/settings/billing",
-        role: "admin",
-        env: "cloud",
-      },
-      {
-        label: "Security & SSO",
-        icon: IconLock,
-        path: "/settings/security",
-        feature: Feature.SECURITY_SETTINGS,
-        role: "admin",
-      },
       { label: "Groups", icon: IconUsersGroup, path: "/settings/groups" },
       {
         label: "Spaces",
@@ -114,54 +94,11 @@ const groupedData: DataGroup[] = [
         role: "admin",
       },
       { label: "Public sharing", icon: IconWorld, path: "/settings/sharing" },
-      // No feature gate: without a license the page lists read-only, with archive and delete
-      {
-        label: "Announcements",
-        icon: IconSpeakerphone,
-        path: "/settings/announcements",
-        role: "admin",
-      },
-      {
-        label: "Verified pages",
-        icon: IconShieldCheck,
-        path: "/settings/verifications",
-        feature: Feature.PAGE_VERIFICATION,
-      },
-      {
-        label: "API management",
-        icon: IconKey,
-        path: "/settings/api-keys",
-        feature: Feature.API_KEYS,
-        role: "admin",
-      },
-      {
-        label: "AI settings",
-        icon: IconSparkles,
-        path: "/settings/ai",
-        role: "admin",
-      },
       {
         label: "Integrations",
         icon: IconPlug,
         path: "/settings/integrations",
         role: "admin",
-      },
-      {
-        label: "Audit logs & SIEM",
-        icon: IconHistory,
-        path: "/settings/audit",
-        feature: Feature.AUDIT_LOGS,
-        role: "owner",
-      },
-    ],
-  },
-  {
-    heading: "System",
-    items: [
-      {
-        label: "License & Edition",
-        icon: IconKey,
-        path: "/settings/license",
       },
     ],
   },

@@ -1,16 +1,6 @@
-import { useAtom } from "jotai";
-import { useTranslation } from "react-i18next";
-import { entitlementAtom } from "@/ee/entitlement/entitlement-atom";
-import { isCloud } from "@/lib/config";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import { NOT_AVAILABLE } from "@/ee/stub-utils.ts";
 
 export function useUpgradeLabel(): string {
-  const { t } = useTranslation();
-  const [entitlements] = useAtom(entitlementAtom);
-
-  if (!isCloud()) {
-    return entitlements != null && entitlements.tier !== "free"
-      ? t("Upgrade your license tier.")
-      : t("Available with a paid license");
-  }
-  return t("Upgrade your plan");
+  return NOT_AVAILABLE;
 }

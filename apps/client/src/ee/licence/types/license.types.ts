@@ -1,20 +1,16 @@
-export type LicenseType = 'starter' | 'business' | 'enterprise';
-
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
 export interface ILicenseInfo {
-  id: string;
-  customerName: string;
   seatCount: number;
-  licenseType: LicenseType;
-  issuedAt: Date;
-  expiresAt: Date;
-  graceEndsAt: Date;
-  trial: boolean;
-  seatLimitExceeded?: boolean;
+  seatLimitExceeded: boolean;
 }
 
+export type LicenseReminderState = {
+  state: string;
+  step?: number | string;
+};
+
 export type LicenseReminder = {
-  state: "expiring" | "grace" | "lapsed" | "over-seat-limit";
-  step: number | null;
-  closable: boolean;
-  daysLeft: number | null;
+  license: ILicenseInfo;
+  reminder: LicenseReminderState;
+  dismiss: () => void;
 };
