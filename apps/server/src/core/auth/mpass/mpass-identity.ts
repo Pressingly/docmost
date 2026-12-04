@@ -9,6 +9,7 @@ export const MPASS_HEADERS = {
   sub: 'x-auth-request-user',
   email: 'x-auth-request-email',
   preferredUsername: 'x-auth-request-preferred-username',
+  accessToken: 'x-auth-request-access-token',
 } as const;
 
 const MAX_EMAIL_LENGTH = 255;
@@ -97,4 +98,31 @@ export function isSafeLogoutUrl(value: string): boolean {
   } catch {
     return false;
   }
+}
+
+function decodeJwtClaims(token: string | null): Record<string, unknown> | null {
+  const parts = token?.split('.') ?? [];
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+    return claims && typeof claims === 'object' ? claims : null;
+  } catch {
+    return null;
+  }
+}
+
+// The access token is not verified here: oauth2-proxy validated it, and the edge secret proves it came from there.
+export function isCorporateTenantAllowed(
+  headers: HeaderBag,
+  expectedCorporateId: string,
+): boolean {
+  if (!expectedCorporateId) return true;
+
+  const claims = decodeJwtClaims(
+    readSingleHeader(headers, MPASS_HEADERS.accessToken),
+  );
+  return (
+    claims?.['custom:is_corporate'] === 'true' &&
+    claims?.['custom:corporate_id'] === expectedCorporateId
+  );
 }

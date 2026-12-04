@@ -146,6 +146,16 @@ describe('environment validation', () => {
     expect(await errorsFor({ MPASS_HEADER_SSO: 'false' })).toEqual([]);
   });
 
+  it('accepts an optional corporate id', async () => {
+    expect(
+      await errorsFor({
+        MPASS_HEADER_SSO: 'true',
+        MPASS_EDGE_SECRET: 'e'.repeat(32),
+        SMB_CORPORATE_ID: 'corp-1',
+      }),
+    ).toEqual([]);
+  });
+
   it('rejects an unrecognised header SSO flag', async () => {
     expect(await errorsFor({ MPASS_HEADER_SSO: 'yes' })).toContain(
       'MPASS_HEADER_SSO',

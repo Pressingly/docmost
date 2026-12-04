@@ -230,6 +230,10 @@ export class EnvironmentVariables {
   )
   @IsUrl({ protocols: ['http', 'https'], require_tld: false })
   MPASS_LOGOUT_URL: string;
+
+  @IsOptional()
+  @IsString()
+  SMB_CORPORATE_ID: string;
 }
 
 export function validate(config: Record<string, any>) {

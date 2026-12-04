@@ -9,7 +9,11 @@ import { TokenService } from '../services/token.service';
 import { SessionService } from '../../session/session.service';
 import { JwtPayload, JwtType } from '../dto/jwt-payload';
 import { isUserDisabled } from '../../../common/helpers';
-import { HeaderBag, readMpassIdentity } from './mpass-identity';
+import {
+  HeaderBag,
+  isCorporateTenantAllowed,
+  readMpassIdentity,
+} from './mpass-identity';
 import { MpassAccountService } from './mpass-account.service';
 import {
   AUTH_COOKIE,
@@ -41,6 +45,19 @@ export class MpassSessionService {
     );
     if (!identity) return;
 
+    if (
+      !isCorporateTenantAllowed(
+        request.headers as HeaderBag,
+        this.environmentService.getSmbCorporateId(),
+      )
+    ) {
+      this.logger.warn(
+        `mPass sign-in refused for sub ${identity.sub}: corporate tenant mismatch`,
+      );
+      this.refuse(reply, request);
+      return;
+    }
+
     const workspace = await this.resolveWorkspace(request);
     if (!workspace) return;
 
@@ -71,12 +88,7 @@ export class MpassSessionService {
     }
 
     if (resolution.kind === 'refused') {
-      this.clearAuthCookie(reply, request);
-      reply.code(403).send({
-        statusCode: 403,
-        error: 'Forbidden',
-        message: 'Your mPass account cannot access this workspace.',
-      });
+      this.refuse(reply, request);
       return;
     }
 
@@ -137,6 +149,15 @@ export class MpassSessionService {
     });
     // The guard on this same request reads request.cookies, not the Set-Cookie header.
     request.cookies = { ...request.cookies, [AUTH_COOKIE]: token };
+  }
+
+  private refuse(reply: FastifyReply, request: FastifyRequest) {
+    this.clearAuthCookie(reply, request);
+    reply.code(403).send({
+      statusCode: 403,
+      error: 'Forbidden',
+      message: 'Your mPass account cannot access this workspace.',
+    });
   }
 
   private clearAuthCookie(reply: FastifyReply, request: FastifyRequest) {

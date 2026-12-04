@@ -237,6 +237,10 @@ export class EnvironmentService {
     return this.getConfigValue('MPASS_LOGOUT_URL', '');
   }
 
+  getSmbCorporateId(): string {
+    return this.getConfigValue('SMB_CORPORATE_ID', '').trim();
+  }
+
   getStripePublishableKey(): string {
     return this.getConfigValue('STRIPE_PUBLISHABLE_KEY');
   }

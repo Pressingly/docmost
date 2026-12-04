@@ -2,6 +2,15 @@ import { MpassSessionService } from './mpass-session.service';
 import { MPASS_HEADERS } from './mpass-identity';
 import { JwtType } from '../dto/jwt-payload';
 
+const accessToken = (claims: Record<string, unknown>) =>
+  ['h', Buffer.from(JSON.stringify(claims)).toString('base64url'), 's'].join(
+    '.',
+  );
+const CORPORATE_TOKEN = accessToken({
+  'custom:is_corporate': 'true',
+  'custom:corporate_id': 'corp-1',
+});
+
 const SECRET = 's'.repeat(40);
 const WORKSPACE = { id: 'ws-1' } as any;
 const ALICE = {
@@ -43,10 +52,12 @@ function setup(opts: {
   sessions?: Record<string, { userId: string }>;
   linkedUserId?: string | null;
   resolution?: any;
+  corporateId?: string;
 }) {
   const sessions = opts.sessions ?? {};
   const environmentService = {
     getMpassEdgeSecret: () => SECRET,
+    getSmbCorporateId: () => opts.corporateId ?? '',
     getCookieExpiresIn: () => new Date(Date.now() + 1000),
     isHttps: () => true,
   };
@@ -237,5 +248,92 @@ describe('MpassSessionService.handle', () => {
     await service.handle(request, buildReply());
 
     expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+  });
+
+  describe('corporate tenant', () => {
+    it('does not check the tenant when SMB_CORPORATE_ID is unset', async () => {
+      const { service, sessionService } = setup({
+        resolution: { kind: 'user', user: BOB, created: false },
+      });
+      const reply = buildReply();
+
+      await service.handle(buildRequest({}), reply);
+
+      expect(reply.code).not.toHaveBeenCalled();
+      expect(sessionService.createSessionAndToken).toHaveBeenCalledWith(BOB);
+    });
+
+    it('allows a matching corporate tenant', async () => {
+      const { service, sessionService } = setup({
+        corporateId: 'corp-1',
+        resolution: { kind: 'user', user: BOB, created: false },
+      });
+      const reply = buildReply();
+
+      await service.handle(
+        buildRequest({
+          headers: { [MPASS_HEADERS.accessToken]: CORPORATE_TOKEN },
+        }),
+        reply,
+      );
+
+      expect(reply.code).not.toHaveBeenCalled();
+      expect(sessionService.createSessionAndToken).toHaveBeenCalledWith(BOB);
+    });
+
+    it.each([
+      [
+        'a different corporate id',
+        { 'custom:is_corporate': 'true', 'custom:corporate_id': 'corp-2' },
+      ],
+      [
+        'a non-corporate account',
+        { 'custom:is_corporate': 'false', 'custom:corporate_id': 'corp-1' },
+      ],
+      ['no corporate claims', {}],
+    ])('refuses %s with 403 and drops the cookie', async (_name, claims) => {
+      const { service, accountService, sessionService } = setup({
+        corporateId: 'corp-1',
+        sessions: { 'bob-token': { userId: BOB.id } },
+        linkedUserId: BOB.id,
+      });
+      const request = buildRequest({
+        cookie: 'bob-token',
+        headers: { [MPASS_HEADERS.accessToken]: accessToken(claims) },
+      });
+      const reply = buildReply();
+
+      await service.handle(request, reply);
+
+      expect(reply.code).toHaveBeenCalledWith(403);
+      expect(reply.clearCookie).toHaveBeenCalledWith('authToken', {
+        path: '/',
+      });
+      expect(request.cookies.authToken).toBeUndefined();
+      expect(accountService.resolveUser).not.toHaveBeenCalled();
+      expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
+    });
+
+    it('refuses a missing access token header when enforced', async () => {
+      const { service, accountService } = setup({ corporateId: 'corp-1' });
+      const reply = buildReply();
+
+      await service.handle(buildRequest({}), reply);
+
+      expect(reply.code).toHaveBeenCalledWith(403);
+      expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+    });
+
+    it('ignores the tenant headers on requests without a valid edge secret', async () => {
+      const { service } = setup({ corporateId: 'corp-1' });
+      const reply = buildReply();
+
+      await service.handle(
+        buildRequest({ headers: { [MPASS_HEADERS.edgeSecret]: 'forged' } }),
+        reply,
+      );
+
+      expect(reply.code).not.toHaveBeenCalled();
+    });
   });
 });

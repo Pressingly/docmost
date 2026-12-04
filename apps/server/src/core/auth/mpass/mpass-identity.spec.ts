@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import {
   deriveDisplayName,
+  isCorporateTenantAllowed,
   isSafeLogoutUrl,
   isValidEdgeSecret,
   MPASS_HEADERS,
@@ -149,5 +150,48 @@ describe('isSafeLogoutUrl', () => {
     ['/oauth2/sign_out', false],
   ])('%p -> %p', (url, expected) => {
     expect(isSafeLogoutUrl(url)).toBe(expected);
+  });
+});
+
+describe('isCorporateTenantAllowed', () => {
+  const token = (claims: unknown) =>
+    `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
+  const headersWith = (accessToken?: unknown) => ({
+    [MPASS_HEADERS.accessToken]: accessToken as any,
+  });
+  const corporate = {
+    'custom:is_corporate': 'true',
+    'custom:corporate_id': 'corp-1',
+  };
+
+  it('skips the check when no corporate id is configured', () => {
+    expect(isCorporateTenantAllowed(headersWith(), '')).toBe(true);
+  });
+
+  it('allows a corporate token for the configured tenant', () => {
+    expect(
+      isCorporateTenantAllowed(headersWith(token(corporate)), 'corp-1'),
+    ).toBe(true);
+  });
+
+  it.each([
+    [
+      'another tenant',
+      headersWith(token({ ...corporate, 'custom:corporate_id': 'corp-2' })),
+    ],
+    [
+      'a non-corporate account',
+      headersWith(token({ ...corporate, 'custom:is_corporate': 'false' })),
+    ],
+    [
+      'a boolean is_corporate claim',
+      headersWith(token({ ...corporate, 'custom:is_corporate': true })),
+    ],
+    ['a missing header', headersWith()],
+    ['a repeated header', headersWith([token(corporate), token(corporate)])],
+    ['a malformed token', headersWith('not-a-jwt')],
+    ['an undecodable payload', headersWith('h.%%%.s')],
+  ])('refuses %s when enforced', (_name, headers) => {
+    expect(isCorporateTenantAllowed(headers, 'corp-1')).toBe(false);
   });
 });
