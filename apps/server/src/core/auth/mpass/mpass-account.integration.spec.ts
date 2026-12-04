@@ -1,0 +1,216 @@
+import { CamelCasePlugin, Kysely } from 'kysely';
+import { PostgresJSDialect } from 'kysely-postgres-js';
+import postgres = require('postgres');
+import { randomUUID } from 'node:crypto';
+import type { DbInterface } from '@docmost/db/types/db.interface';
+import { UserRepo } from '@docmost/db/repos/user/user.repo';
+import { GroupRepo } from '@docmost/db/repos/group/group.repo';
+import { GroupUserRepo } from '@docmost/db/repos/group/group-user.repo';
+import { MpassAccountService } from './mpass-account.service';
+import { MpassIdentity } from './mpass-identity';
+
+const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
+
+(databaseUrl ? describe : describe.skip)(
+  'MpassAccountService in PostgreSQL',
+  () => {
+    let db: Kysely<DbInterface>;
+    let service: MpassAccountService;
+    let userRepo: UserRepo;
+
+    beforeAll(() => {
+      db = new Kysely<DbInterface>({
+        dialect: new PostgresJSDialect({
+          postgres: postgres(databaseUrl, { max: 5 }),
+        }),
+        plugins: [new CamelCasePlugin()],
+      });
+      userRepo = new UserRepo(db as any);
+      const groupRepo = new GroupRepo(db as any);
+      const groupUserRepo = new GroupUserRepo(db as any, groupRepo, userRepo);
+      service = new MpassAccountService(db as any, userRepo, groupUserRepo, {
+        log: jest.fn(),
+      } as any);
+    });
+
+    afterAll(async () => {
+      await db.destroy();
+    });
+
+    const newWorkspace = async () => {
+      const workspace = await db
+        .insertInto('workspaces')
+        .values({ name: `mpass-test-${randomUUID()}`, defaultRole: 'admin' })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('groups')
+        .values({
+          name: 'Everyone',
+          isDefault: true,
+          workspaceId: workspace.id,
+        })
+        .execute();
+      return workspace as any;
+    };
+
+    const identity = (
+      overrides: Partial<MpassIdentity> = {},
+    ): MpassIdentity => ({
+      sub: randomUUID(),
+      email: `${randomUUID()}@example.com`,
+      preferredUsername: 'jane',
+      ...overrides,
+    });
+
+    const localUser = (workspaceId: string, email: string) =>
+      userRepo.insertUser({
+        name: 'Local',
+        email,
+        password: 'local-password-123',
+        workspaceId,
+        role: 'owner',
+      });
+
+    const accountsFor = (workspaceId: string) =>
+      db
+        .selectFrom('authAccounts')
+        .selectAll()
+        .where('workspaceId', '=', workspaceId)
+        .execute();
+
+    it('creates a Member on first sign-in and reuses it afterwards', async () => {
+      const workspace = await newWorkspace();
+      const who = identity();
+
+      const first = await service.resolveUser(who, workspace);
+      const second = await service.resolveUser(who, workspace);
+
+      expect(first).toMatchObject({ kind: 'user', created: true });
+      expect(second).toMatchObject({ kind: 'user', created: false });
+      const user = (first as any).user;
+      expect((second as any).user.id).toBe(user.id);
+      expect(user.role).toBe('member');
+      expect(user.name).toBe('jane');
+      expect(await service.findLinkedUserId(who.sub, workspace.id)).toBe(
+        user.id,
+      );
+
+      const providers = await db
+        .selectFrom('authProviders')
+        .selectAll()
+        .where('workspaceId', '=', workspace.id)
+        .execute();
+      expect(providers).toHaveLength(1);
+      expect(providers[0]).toMatchObject({ name: 'mPass', isEnabled: false });
+
+      const groupMembership = await db
+        .selectFrom('groupUsers')
+        .select('userId')
+        .where('userId', '=', user.id)
+        .execute();
+      expect(groupMembership).toHaveLength(1);
+    });
+
+    it('links an existing local account with the same email', async () => {
+      const workspace = await newWorkspace();
+      const local = await localUser(workspace.id, 'owner@example.com');
+
+      const result = await service.resolveUser(
+        identity({ email: 'owner@example.com' }),
+        workspace,
+      );
+
+      expect(result).toMatchObject({ kind: 'user', created: false });
+      expect((result as any).user.id).toBe(local.id);
+      expect((result as any).user.role).toBe('owner');
+    });
+
+    it('refuses a second identity claiming an already linked email', async () => {
+      const workspace = await newWorkspace();
+      const email = 'shared@example.com';
+      await service.resolveUser(identity({ email }), workspace);
+
+      const result = await service.resolveUser(identity({ email }), workspace);
+
+      expect(result).toEqual({
+        kind: 'refused',
+        reason: 'email-linked-to-other-identity',
+      });
+      expect(await accountsFor(workspace.id)).toHaveLength(1);
+    });
+
+    it('follows an email change for a linked identity', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({ email: 'old@example.com' });
+      const { user } = (await service.resolveUser(who, workspace)) as any;
+
+      const result = await service.resolveUser(
+        { ...who, email: 'new@example.com' },
+        workspace,
+      );
+
+      expect((result as any).user.id).toBe(user.id);
+      const stored = await userRepo.findById(user.id, workspace.id);
+      expect(stored.email).toBe('new@example.com');
+    });
+
+    it('keeps the old email when the new one belongs to someone else', async () => {
+      const workspace = await newWorkspace();
+      await localUser(workspace.id, 'taken@example.com');
+      const who = identity({ email: 'mine@example.com' });
+      const { user } = (await service.resolveUser(who, workspace)) as any;
+
+      await service.resolveUser(
+        { ...who, email: 'taken@example.com' },
+        workspace,
+      );
+
+      const stored = await userRepo.findById(user.id, workspace.id);
+      expect(stored.email).toBe('mine@example.com');
+    });
+
+    it('refuses an unknown identity without an email but accepts a linked one', async () => {
+      const workspace = await newWorkspace();
+      const who = identity();
+      await service.resolveUser(who, workspace);
+
+      expect(
+        await service.resolveUser(identity({ email: null }), workspace),
+      ).toEqual({ kind: 'refused', reason: 'missing-email' });
+      expect(
+        await service.resolveUser({ ...who, email: null }, workspace),
+      ).toMatchObject({ kind: 'user' });
+    });
+
+    it('refuses a deactivated user', async () => {
+      const workspace = await newWorkspace();
+      const local = await localUser(workspace.id, 'gone@example.com');
+      await db
+        .updateTable('users')
+        .set({ deactivatedAt: new Date() })
+        .where('id', '=', local.id)
+        .execute();
+
+      expect(
+        await service.resolveUser(
+          identity({ email: 'gone@example.com' }),
+          workspace,
+        ),
+      ).toEqual({ kind: 'refused', reason: 'inactive' });
+    });
+
+    it('provisions once under concurrent first requests', async () => {
+      const workspace = await newWorkspace();
+      const who = identity();
+
+      const results = await Promise.all(
+        Array.from({ length: 5 }, () => service.resolveUser(who, workspace)),
+      );
+
+      const userIds = new Set(results.map((r: any) => r.user.id));
+      expect(userIds.size).toBe(1);
+      expect(await accountsFor(workspace.id)).toHaveLength(1);
+    });
+  },
+);
