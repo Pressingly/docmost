@@ -18,6 +18,7 @@ import { MpassAccountService } from './mpass-account.service';
 import {
   AUTH_COOKIE,
   CurrentSession,
+  hasBearerToken,
   isSameUser,
   shouldHandleRequest,
 } from './mpass-session.util';
@@ -37,29 +38,37 @@ export class MpassSessionService {
   ) {}
 
   async handle(request: FastifyRequest, reply: FastifyReply): Promise<void> {
-    if (!shouldHandleRequest(request.url, request.headers)) return;
+    if (!shouldHandleRequest(request.url)) return;
 
+    const headers = request.headers as HeaderBag;
     const identity = readMpassIdentity(
-      request.headers as HeaderBag,
+      headers,
       this.environmentService.getMpassEdgeSecret(),
     );
     if (!identity) return;
 
+    const workspace = await this.resolveWorkspace(request);
+    if (!workspace) return;
+
     if (
       !isCorporateTenantAllowed(
-        request.headers as HeaderBag,
+        headers,
         this.environmentService.getSmbCorporateId(),
       )
     ) {
       this.logger.warn(
         `mPass sign-in refused for sub ${identity.sub}: corporate tenant mismatch`,
       );
+      await this.revokeCurrentSession(request, workspace.id);
       this.refuse(reply, request);
       return;
     }
 
-    const workspace = await this.resolveWorkspace(request);
-    if (!workspace) return;
+    if (hasBearerToken(headers)) {
+      // JwtStrategy prefers the cookie over the bearer token, so a cookie would otherwise ride along unchecked.
+      this.dropRequestCookie(request);
+      return;
+    }
 
     const current = await this.readCurrentSession(
       request.cookies?.[AUTH_COOKIE],
@@ -99,6 +108,22 @@ export class MpassSessionService {
     this.setAuthCookie(reply, request, token);
     this.logger.log(
       `mPass session issued for user ${resolution.user.id} (sub ${identity.sub})`,
+    );
+  }
+
+  private async revokeCurrentSession(
+    request: FastifyRequest,
+    workspaceId: string,
+  ) {
+    const current = await this.readCurrentSession(
+      request.cookies?.[AUTH_COOKIE],
+      workspaceId,
+    );
+    if (!current) return;
+    await this.sessionService.revokeSession(
+      current.sessionId,
+      current.userId,
+      workspaceId,
     );
   }
 
@@ -162,6 +187,10 @@ export class MpassSessionService {
 
   private clearAuthCookie(reply: FastifyReply, request: FastifyRequest) {
     reply.clearCookie(AUTH_COOKIE, { path: '/' });
+    this.dropRequestCookie(request);
+  }
+
+  private dropRequestCookie(request: FastifyRequest) {
     const { [AUTH_COOKIE]: _dropped, ...rest } = request.cookies ?? {};
     request.cookies = rest;
   }

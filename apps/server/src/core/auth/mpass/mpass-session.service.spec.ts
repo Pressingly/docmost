@@ -127,16 +127,47 @@ describe('MpassSessionService.handle', () => {
     expect(reply.setCookie).not.toHaveBeenCalled();
   });
 
-  it('skips health checks and bearer-token requests', async () => {
+  it('skips health checks', async () => {
     const { service, accountService } = setup({});
 
     await service.handle(buildRequest({ url: '/api/health' }), buildReply());
-    await service.handle(
-      buildRequest({ headers: { authorization: 'Bearer api-key' } }),
-      buildReply(),
-    );
 
     expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+  });
+
+  it('ignores the cookie on a bearer request so only the bearer token can authenticate', async () => {
+    const { service, accountService, sessionService } = setup({
+      sessions: { 'bob-token': { userId: BOB.id } },
+      linkedUserId: BOB.id,
+    });
+    const request = buildRequest({
+      cookie: 'bob-token',
+      headers: { authorization: 'Bearer junk' },
+    });
+    const reply = buildReply();
+
+    await service.handle(request, reply);
+
+    expect(request.cookies.authToken).toBeUndefined();
+    expect(reply.setCookie).not.toHaveBeenCalled();
+    expect(reply.clearCookie).not.toHaveBeenCalled();
+    expect(accountService.resolveUser).not.toHaveBeenCalled();
+    expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
+  });
+
+  it('leaves non-edge bearer requests untouched', async () => {
+    const { service } = setup({});
+    const request = buildRequest({
+      cookie: 'bob-token',
+      headers: {
+        authorization: 'Bearer api-key',
+        [MPASS_HEADERS.edgeSecret]: undefined,
+      },
+    });
+
+    await service.handle(request, buildReply());
+
+    expect(request.cookies.authToken).toBe('bob-token');
   });
 
   it('keeps a valid cookie that belongs to the header identity', async () => {
@@ -311,6 +342,31 @@ describe('MpassSessionService.handle', () => {
       });
       expect(request.cookies.authToken).toBeUndefined();
       expect(accountService.resolveUser).not.toHaveBeenCalled();
+      expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
+    });
+
+    it('refuses a bearer request with a valid cookie and a non-corporate token', async () => {
+      const { service, sessionService } = setup({
+        corporateId: 'corp-1',
+        sessions: { 'bob-token': { userId: BOB.id } },
+        linkedUserId: BOB.id,
+      });
+      const request = buildRequest({
+        cookie: 'bob-token',
+        headers: {
+          authorization: 'Bearer junk',
+          [MPASS_HEADERS.accessToken]: accessToken({
+            'custom:is_corporate': 'false',
+          }),
+        },
+      });
+      const reply = buildReply();
+
+      await service.handle(request, reply);
+
+      expect(reply.code).toHaveBeenCalledWith(403);
+      expect(request.cookies.authToken).toBeUndefined();
+      expect(sessionService.revokeSession).toHaveBeenCalled();
       expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
     });
 

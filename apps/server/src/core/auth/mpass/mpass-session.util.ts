@@ -13,17 +13,14 @@ function pathOf(url: string): string {
   return url.split('?')[0];
 }
 
-function hasBearerToken(headers: HeaderBag): boolean {
+export function hasBearerToken(headers: HeaderBag): boolean {
   const authorization = headers['authorization'];
   return typeof authorization === 'string' && /^bearer\s/i.test(authorization);
 }
 
-export function shouldHandleRequest(url: string, headers: HeaderBag): boolean {
+export function shouldHandleRequest(url: string): boolean {
   const path = pathOf(url);
-  if (SKIPPED_PATH_PREFIXES.some((prefix) => path.startsWith(prefix))) {
-    return false;
-  }
-  return !hasBearerToken(headers);
+  return !SKIPPED_PATH_PREFIXES.some((prefix) => path.startsWith(prefix));
 }
 
 export function isSameUser(
