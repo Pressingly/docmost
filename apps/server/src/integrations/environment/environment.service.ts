@@ -223,6 +223,31 @@ export class EnvironmentService {
     return !this.isCloud();
   }
 
+  isMpassHeaderSso(): boolean {
+    return (
+      this.getConfigValue('MPASS_HEADER_SSO', 'false').toLowerCase() === 'true'
+    );
+  }
+
+  getMpassEdgeSecret(): string {
+    return this.getConfigValue('MPASS_EDGE_SECRET', '').trim();
+  }
+
+  getMpassLogoutUrl(): string {
+    return this.getConfigValue('MPASS_LOGOUT_URL', '').trim();
+  }
+
+  isMpassLinkByEmail(): boolean {
+    return (
+      this.getConfigValue('MPASS_LINK_BY_EMAIL', 'false').toLowerCase() ===
+      'true'
+    );
+  }
+
+  getSmbCorporateId(): string {
+    return this.getConfigValue('SMB_CORPORATE_ID', '').trim();
+  }
+
   getStripePublishableKey(): string {
     return this.getConfigValue('STRIPE_PUBLISHABLE_KEY');
   }

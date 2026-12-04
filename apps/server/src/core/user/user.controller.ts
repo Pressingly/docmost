@@ -23,6 +23,7 @@ import {
   WorkspaceCaslSubject,
 } from '../casl/interfaces/workspace-ability.type';
 import { UserProfileService } from './user-profile.service';
+import { MpassManagedEmailGuard } from '../auth/mpass/mpass-password-auth.guard';
 import { UserIdDto } from './dto/user-id.dto';
 import { ProfileViewer } from './user.types';
 
@@ -58,6 +59,7 @@ export class UserController {
   }
 
   @HttpCode(HttpStatus.OK)
+  @UseGuards(MpassManagedEmailGuard)
   @Post('update')
   async updateUser(
     @Body() updateUserDto: UpdateUserDto,

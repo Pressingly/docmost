@@ -2,7 +2,10 @@ import { AxiosError, type AxiosAdapter } from "axios";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import api from "./api-client";
 
-vi.mock("@/lib/config.ts", () => ({ isCloud: () => false }));
+vi.mock("@/lib/config.ts", () => ({
+  isCloud: () => false,
+  isMpassHeaderSso: () => false,
+}));
 
 const PAGE_URL = "http://localhost/s/general/p/policy-abc";
 

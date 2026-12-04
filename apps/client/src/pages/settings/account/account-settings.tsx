@@ -7,6 +7,7 @@ import SettingsTitle from "@/components/settings/settings-title.tsx";
 import { useTranslation } from "react-i18next";
 import SessionList from "@/features/session/components/session-list";
 import { DocumentTitle } from "@/components/ui/document-title.tsx";
+import { isMpassHeaderSso } from "@/lib/config.ts";
 
 export default function AccountSettings() {
   const { t } = useTranslation();
@@ -22,13 +23,17 @@ export default function AccountSettings() {
 
       <Divider my="lg" />
 
-      <ChangeEmail />
+      {!isMpassHeaderSso() && (
+        <>
+          <ChangeEmail />
 
-      <Divider my="lg" />
+          <Divider my="lg" />
 
-      <ChangePassword />
+          <ChangePassword />
 
-      <Divider my="lg" />
+          <Divider my="lg" />
+        </>
+      )}
 
       <SessionList />
     </>

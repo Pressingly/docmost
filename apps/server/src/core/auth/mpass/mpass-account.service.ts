@@ -1,0 +1,265 @@
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import { InjectKysely } from 'nestjs-kysely';
+import { sql } from 'kysely';
+import { randomBytes } from 'node:crypto';
+import { KyselyDB, KyselyTransaction } from '@docmost/db/types/kysely.types';
+import { executeTx } from '@docmost/db/utils';
+import { UserRepo } from '@docmost/db/repos/user/user.repo';
+import { GroupUserRepo } from '@docmost/db/repos/group/group-user.repo';
+import { User, Workspace } from '@docmost/db/types/entity.types';
+import { UserRole } from '../../../common/helpers/types/permission';
+import { isUserDisabled } from '../../../common/helpers';
+import { AuditEvent, AuditResource } from '../../../common/events/audit-events';
+import {
+  AUDIT_SERVICE,
+  IAuditService,
+} from '../../../integrations/audit/audit.service';
+import {
+  getWorkspaceDefaultLocale,
+  getWorkspaceDefaultPageEditMode,
+} from '../../workspace/workspace.util';
+import {
+  deriveDisplayName,
+  MPASS_PROVIDER_NAME,
+  MPASS_PROVIDER_TYPE,
+  MpassIdentity,
+} from './mpass-identity';
+
+export type MpassRefusalReason =
+  | 'missing-email'
+  | 'inactive'
+  | 'email-belongs-to-existing-user'
+  | 'privileged-account'
+  | 'email-linked-to-other-identity';
+
+export interface MpassLinkPolicy {
+  linkByEmail: boolean;
+}
+
+const PRIVILEGED_ROLES: ReadonlySet<string> = new Set([
+  UserRole.OWNER,
+  UserRole.ADMIN,
+]);
+
+export type MpassResolution =
+  | { kind: 'user'; user: User; created: boolean }
+  | { kind: 'refused'; reason: MpassRefusalReason };
+
+@Injectable()
+export class MpassAccountService {
+  private readonly logger = new Logger(MpassAccountService.name);
+
+  constructor(
+    @InjectKysely() private readonly db: KyselyDB,
+    private readonly userRepo: UserRepo,
+    private readonly groupUserRepo: GroupUserRepo,
+    @Inject(AUDIT_SERVICE) private readonly auditService: IAuditService,
+  ) {}
+
+  async findLinkedUserId(
+    sub: string,
+    workspaceId: string,
+    trx?: KyselyTransaction,
+  ): Promise<string | null> {
+    const row = await (trx ?? this.db)
+      .selectFrom('authAccounts')
+      .innerJoin(
+        'authProviders',
+        'authProviders.id',
+        'authAccounts.authProviderId',
+      )
+      .select('authAccounts.userId')
+      .where('authAccounts.providerUserId', '=', sub)
+      .where('authAccounts.workspaceId', '=', workspaceId)
+      .where('authProviders.workspaceId', '=', workspaceId)
+      .where('authProviders.name', '=', MPASS_PROVIDER_NAME)
+      .where('authProviders.type', '=', MPASS_PROVIDER_TYPE)
+      .executeTakeFirst();
+    return row?.userId ?? null;
+  }
+
+  async resolveUser(
+    identity: MpassIdentity,
+    workspace: Workspace,
+    policy: MpassLinkPolicy,
+  ): Promise<MpassResolution> {
+    const resolution = await executeTx(this.db, async (trx) => {
+      await this.lockProvisioning(trx, workspace.id);
+      const providerId = await this.ensureProvider(trx, workspace.id);
+
+      const linkedUserId = await this.findLinkedUserId(
+        identity.sub,
+        workspace.id,
+        trx,
+      );
+      if (linkedUserId) {
+        return this.resolveLinked(trx, linkedUserId, workspace.id);
+      }
+
+      if (!identity.email) {
+        return refuse('missing-email');
+      }
+
+      const existing = await this.userRepo.findByEmail(
+        identity.email,
+        workspace.id,
+        { trx },
+      );
+      if (existing) {
+        return this.linkExisting(trx, existing, providerId, identity, policy);
+      }
+
+      const user = await this.createMember(trx, identity, workspace);
+      await this.insertAccount(
+        trx,
+        user.id,
+        providerId,
+        identity.sub,
+        workspace.id,
+      );
+      return { kind: 'user', user, created: true } as MpassResolution;
+    });
+
+    this.logResolution(identity.sub, resolution);
+    return resolution;
+  }
+
+  private async lockProvisioning(trx: KyselyTransaction, workspaceId: string) {
+    const key = `mpass-provision:${workspaceId}`;
+    await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(
+      trx,
+    );
+  }
+
+  private async ensureProvider(
+    trx: KyselyTransaction,
+    workspaceId: string,
+  ): Promise<string> {
+    const existing = await trx
+      .selectFrom('authProviders')
+      .select('id')
+      .where('workspaceId', '=', workspaceId)
+      .where('name', '=', MPASS_PROVIDER_NAME)
+      .where('type', '=', MPASS_PROVIDER_TYPE)
+      .executeTakeFirst();
+    if (existing) return existing.id;
+
+    // Disabled on purpose: enabled providers are listed as login buttons and count towards enforceSso.
+    const created = await trx
+      .insertInto('authProviders')
+      .values({
+        name: MPASS_PROVIDER_NAME,
+        type: MPASS_PROVIDER_TYPE,
+        isEnabled: false,
+        allowSignup: true,
+        workspaceId,
+      })
+      .returning('id')
+      .executeTakeFirstOrThrow();
+    return created.id;
+  }
+
+  // The sub is the identity; the email is an unverified label set once at creation, so it is never followed.
+  private async resolveLinked(
+    trx: KyselyTransaction,
+    userId: string,
+    workspaceId: string,
+  ): Promise<MpassResolution> {
+    const user = await this.userRepo.findById(userId, workspaceId, { trx });
+    if (!user || isUserDisabled(user)) return refuse('inactive');
+    return { kind: 'user', user, created: false };
+  }
+
+  // Email headers are not proof of ownership (unverified emails pass the edge), so linking is opt-in.
+  private async linkExisting(
+    trx: KyselyTransaction,
+    user: User,
+    providerId: string,
+    identity: MpassIdentity,
+    policy: MpassLinkPolicy,
+  ): Promise<MpassResolution> {
+    if (!policy.linkByEmail) return refuse('email-belongs-to-existing-user');
+    if (isUserDisabled(user)) return refuse('inactive');
+    if (PRIVILEGED_ROLES.has(user.role)) return refuse('privileged-account');
+
+    const priorLink = await trx
+      .selectFrom('authAccounts')
+      .select('providerUserId')
+      .where('userId', '=', user.id)
+      .where('authProviderId', '=', providerId)
+      .executeTakeFirst();
+    if (priorLink) return refuse('email-linked-to-other-identity');
+
+    await this.insertAccount(
+      trx,
+      user.id,
+      providerId,
+      identity.sub,
+      user.workspaceId,
+    );
+    return { kind: 'user', user, created: false };
+  }
+
+  private async createMember(
+    trx: KyselyTransaction,
+    identity: MpassIdentity,
+    workspace: Workspace,
+  ): Promise<User> {
+    const user = await this.userRepo.insertUser(
+      {
+        name: deriveDisplayName(identity),
+        email: identity.email,
+        password: randomBytes(32).toString('base64url'),
+        hasGeneratedPassword: true,
+        emailVerifiedAt: new Date(),
+        role: UserRole.MEMBER,
+        workspaceId: workspace.id,
+      },
+      trx,
+      {
+        pageEditMode: getWorkspaceDefaultPageEditMode(workspace),
+        locale: getWorkspaceDefaultLocale(workspace),
+      },
+    );
+    await this.groupUserRepo.addUserToDefaultGroup(user.id, workspace.id, trx);
+
+    this.auditService.log({
+      event: AuditEvent.USER_CREATED,
+      resourceType: AuditResource.USER,
+      resourceId: user.id,
+      changes: { after: { name: user.name, role: user.role } },
+      metadata: { source: 'mpass' },
+    });
+    return user;
+  }
+
+  private async insertAccount(
+    trx: KyselyTransaction,
+    userId: string,
+    providerId: string,
+    sub: string,
+    workspaceId: string,
+  ) {
+    await trx
+      .insertInto('authAccounts')
+      .values({
+        userId,
+        providerUserId: sub,
+        authProviderId: providerId,
+        workspaceId,
+      })
+      .execute();
+  }
+
+  private logResolution(sub: string, resolution: MpassResolution) {
+    if (resolution.kind === 'user' && resolution.created) {
+      this.logger.log(
+        `mPass created user ${resolution.user.id} for sub ${sub}`,
+      );
+    }
+  }
+}
+
+function refuse(reason: MpassRefusalReason): MpassResolution {
+  return { kind: 'refused', reason };
+}
