@@ -1,16 +1,12 @@
-import { Badge, type BadgeProps } from "@mantine/core";
-import { useTranslation } from "react-i18next";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import type { ReactNode } from "react";
+import type { MantineSpacing, StyleProp } from "@mantine/core";
 
-type UpgradeBadgeProps = {
-  label?: string;
-} & Pick<BadgeProps, "mt" | "ml">;
+export type UpgradeBadgeProps = {
+  label?: ReactNode;
+  mt?: StyleProp<MantineSpacing>;
+};
 
-export function UpgradeBadge({ label, mt, ml }: UpgradeBadgeProps) {
-  const { t } = useTranslation();
-
-  return (
-    <Badge color="gray" variant="light" size="sm" radius="sm" mt={mt} ml={ml}>
-      {label ?? t("Upgrade")}
-    </Badge>
-  );
+export function UpgradeBadge(_props: UpgradeBadgeProps): null {
+  return null;
 }

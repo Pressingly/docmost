@@ -1,11 +1,18 @@
-export { ApiKeyTable } from "./components/api-key-table";
-export { CreateApiKeyModal } from "./components/create-api-key-modal";
-export { ApiKeyCreatedModal } from "./components/api-key-created-modal";
-export { UpdateApiKeyModal } from "./components/update-api-key-modal";
-export { RevokeApiKeyModal } from "./components/revoke-api-key-modal";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import type { IPagination } from "@/lib/types.ts";
+import { emptyPage } from "@/ee/stub-utils.ts";
 
-// Services
-export * from "./services/api-key-service";
+export interface IApiKey {
+  id: string;
+  name: string;
+}
 
-// Types
-export * from "./types/api-key.types";
+export type ApiKeyListParams = {
+  adminView?: boolean;
+};
+
+export async function getApiKeys(
+  _params: ApiKeyListParams,
+): Promise<IPagination<IApiKey>> {
+  return emptyPage<IApiKey>();
+}

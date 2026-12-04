@@ -1,16 +1,11 @@
-import { getServerAppUrl, getSubdomainHost } from "@/lib/config.ts";
-
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
 export function getHostnameUrl(hostname: string): string {
-  const url = new URL(getServerAppUrl());
-  const isHttps = url.protocol === "https:";
-
-  const protocol = isHttps ? "https" : "http";
-  return `${protocol}://${hostname}.${getSubdomainHost()}`;
+  return `${window.location.protocol}//${hostname}`;
 }
 
 export function exchangeTokenRedirectUrl(
   hostname: string,
-  exchangeToken: string,
-) {
-  return getHostnameUrl(hostname) + "/api/auth/exchange?token=" + exchangeToken;
+  _exchangeToken: string,
+): string {
+  return `${getHostnameUrl(hostname)}/login`;
 }

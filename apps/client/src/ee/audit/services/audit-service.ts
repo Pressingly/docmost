@@ -1,22 +1,9 @@
-import api from "@/lib/api-client";
-import { IAuditLog, IAuditLogParams } from "@/ee/audit/types/audit.types";
-import { IPagination } from "@/lib/types";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import type { IPagination } from "@/lib/types.ts";
+import { emptyPage } from "@/ee/stub-utils.ts";
 
-export async function getAuditLogs(
-  params?: IAuditLogParams,
-): Promise<IPagination<IAuditLog>> {
-  const req = await api.post("/audit", { ...params });
-  return req.data;
-}
-
-export async function getAuditRetention(): Promise<{ retentionDays: number }> {
-  const req = await api.post("/audit/retention");
-  return req.data;
-}
-
-export async function updateAuditRetention(data: {
-  auditRetentionDays: number;
-}): Promise<{ retentionDays: number }> {
-  const req = await api.post("/audit/retention/update", data);
-  return req.data;
+export async function getAuditLogs(_params: {
+  limit?: number;
+}): Promise<IPagination<unknown>> {
+  return emptyPage();
 }

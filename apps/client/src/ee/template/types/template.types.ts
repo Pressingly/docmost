@@ -1,23 +1,8 @@
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
 export interface ITemplate {
   id: string;
-  title: string;
-  description?: string;
-  content?: any;
-  icon?: string;
-  spaceId?: string;
-  workspaceId: string;
-  creatorId: string;
-  lastUpdatedById?: string;
-  creator?: {
-    id: string;
-    name: string;
-    avatarUrl?: string;
-  };
-  createdAt: string;
-  updatedAt: string;
-  permissions?: {
-    canEdit: boolean;
-  };
+  title?: string;
+  content?: unknown;
 }
 
 export type TemplateVariableValues = Record<string, string>;

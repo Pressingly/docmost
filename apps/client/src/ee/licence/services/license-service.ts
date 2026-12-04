@@ -1,18 +1,6 @@
-import api from "@/lib/api-client.ts";
-import { ILicenseInfo } from "@/ee/licence/types/license.types.ts";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+import type { ILicenseInfo } from "@/ee/licence/types/license.types.ts";
 
-export async function getLicenseInfo(): Promise<ILicenseInfo> {
-  const req = await api.post<ILicenseInfo>("/license/info");
-  return req.data;
-}
-
-export async function activateLicense(
-  licenseKey: string,
-): Promise<ILicenseInfo> {
-  const req = await api.post<ILicenseInfo>("/license/activate", { licenseKey });
-  return req.data;
-}
-
-export async function removeLicense(): Promise<void> {
-  await api.post<void>("/license/remove");
+export async function getLicenseInfo(): Promise<ILicenseInfo | null> {
+  return null;
 }

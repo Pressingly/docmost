@@ -38,7 +38,6 @@
     "@aws-sdk/s3-request-presigner": "3.1164.0",
     "@azure/storage-blob": "12.31.0",
     "@clickhouse/client": "1.18.2",
-    "@docmost/base-formula": "workspace:*",
     "@docmost/pdf-inspector": "1.9.6",
     "@fastify/cookie": "11.1.5",
     "@fastify/multipart": "10.1.9",
@@ -196,9 +195,7 @@
       "^@docmost/db/(.*)$": "<rootDir>/database/$1",
       "^@docmost/transactional/(.*)$": "<rootDir>/integrations/transactional/$1",
       "^@docmost/ee/(.*)$": "<rootDir>/ee/$1",
-      "^src/(.*)$": "<rootDir>/$1",
-      "^@docmost/base-formula/server$": "<rootDir>/../../../packages/base-formula/src/index.server.ts",
-      "^@docmost/base-formula/client$": "<rootDir>/../../../packages/base-formula/src/index.client.ts"
+      "^src/(.*)$": "<rootDir>/$1"
     }
   }
 }
