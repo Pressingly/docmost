@@ -195,3 +195,32 @@ describe('environment validation', () => {
     ).toContain('CLOUD');
   });
 });
+
+describe('mPass environment values', () => {
+  const serviceWith = async (values: Record<string, string>) => {
+    const { EnvironmentService } =
+      await import('../../../integrations/environment/environment.service');
+    return new EnvironmentService({
+      get: (key: string, fallback?: string) => values[key] ?? fallback,
+    } as any);
+  };
+
+  it('trims the edge secret and logout URL', async () => {
+    const service = await serviceWith({
+      MPASS_EDGE_SECRET: `  ${'e'.repeat(32)}\n`,
+      MPASS_LOGOUT_URL: ' https://auth.example.com/oauth2/sign_out ',
+    });
+    expect(service.getMpassEdgeSecret()).toBe('e'.repeat(32));
+    expect(service.getMpassLogoutUrl()).toBe(
+      'https://auth.example.com/oauth2/sign_out',
+    );
+  });
+
+  it('fails fast on a secret that is only long because of whitespace', async () => {
+    const service = await serviceWith({
+      MPASS_HEADER_SSO: 'true',
+      MPASS_EDGE_SECRET: `${' '.repeat(40)}short`,
+    });
+    expect(() => assertMpassConfig(service)).toThrow(/MPASS_EDGE_SECRET/);
+  });
+});

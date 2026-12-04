@@ -230,11 +230,11 @@ export class EnvironmentService {
   }
 
   getMpassEdgeSecret(): string {
-    return this.getConfigValue('MPASS_EDGE_SECRET', '');
+    return this.getConfigValue('MPASS_EDGE_SECRET', '').trim();
   }
 
   getMpassLogoutUrl(): string {
-    return this.getConfigValue('MPASS_LOGOUT_URL', '');
+    return this.getConfigValue('MPASS_LOGOUT_URL', '').trim();
   }
 
   isMpassLinkByEmail(): boolean {
