@@ -1,6 +1,7 @@
 import axios, { AxiosInstance } from "axios";
 import APP_ROUTE from "@/lib/app-route.ts";
-import { isCloud } from "@/lib/config.ts";
+import { isCloud, isMpassHeaderSso } from "@/lib/config.ts";
+import { recoverSsoSession } from "@/features/auth/mpass/mpass-sso.ts";
 
 const api: AxiosInstance = axios.create({
   baseURL: "/api",
@@ -53,7 +54,11 @@ api.interceptors.response.use(
           // the banner poll runs in the background; an idle reader stays on the page
           if (url === "/api/announcements/visible") break;
 
-          // Handle unauthorized error
+          if (isMpassHeaderSso()) {
+            recoverSsoSession();
+            break;
+          }
+
           redirectToLogin();
           break;
         }

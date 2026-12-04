@@ -26,9 +26,15 @@ import {
 import APP_ROUTE, { getPostLoginRedirect } from "@/lib/app-route.ts";
 import { RESET } from "jotai/utils";
 import { useTranslation } from "react-i18next";
-import { isCloud } from "@/lib/config.ts";
+import { getMpassLogoutUrl, isCloud, isMpassHeaderSso } from "@/lib/config.ts";
+import { resolveLogoutTarget } from "@/features/auth/mpass/mpass-sso.ts";
 import { deleteLocalPageData } from "@/lib/local-page-data.ts";
 import { exchangeTokenRedirectUrl, getHostnameUrl } from "@/ee/utils.ts";
+
+function postLogoutTarget(): string {
+  if (isMpassHeaderSso()) return resolveLogoutTarget(getMpassLogoutUrl());
+  return `${APP_ROUTE.AUTH.LOGIN}?logout=1`;
+}
 
 export default function useAuth() {
   const { t } = useTranslation();
@@ -168,7 +174,7 @@ export default function useAuth() {
     setCurrentUser(RESET);
     await deleteLocalPageData();
     await logout();
-    window.location.replace(`${APP_ROUTE.AUTH.LOGIN}?logout=1`);
+    window.location.replace(postLogoutTarget());
   };
 
   const handleForgotPassword = async (data: IForgotPassword) => {

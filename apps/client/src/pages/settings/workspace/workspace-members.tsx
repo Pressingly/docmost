@@ -11,6 +11,7 @@ import { useAtom } from "jotai";
 import { workspaceAtom } from "@/features/user/atoms/current-user-atom.ts";
 import { DocumentTitle } from "@/components/ui/document-title.tsx";
 import { useWorkspaceInvitationsQuery } from "@/features/workspace/queries/workspace-query.ts";
+import { isMpassHeaderSso } from "@/lib/config.ts";
 
 export default function WorkspaceMembers() {
   const { t } = useTranslation();
@@ -68,7 +69,7 @@ export default function WorkspaceMembers() {
           withItemsBorders={false}
         />
 
-        {isAdmin && <WorkspaceInviteModal />}
+        {isAdmin && !isMpassHeaderSso() && <WorkspaceInviteModal />}
       </Group>
 
       <Space h="lg" />
