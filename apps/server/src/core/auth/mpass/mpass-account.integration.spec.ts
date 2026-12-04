@@ -63,14 +63,23 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       ...overrides,
     });
 
-    const localUser = (workspaceId: string, email: string) =>
+    const localUser = (
+      workspaceId: string,
+      email: string,
+      role: 'owner' | 'admin' | 'member' = 'member',
+    ) =>
       userRepo.insertUser({
         name: 'Local',
         email,
         password: 'local-password-123',
         workspaceId,
-        role: 'owner',
+        role,
       });
+
+    const LINK_OFF = { linkByEmail: false };
+    const LINK_ON = { linkByEmail: true };
+    const resolve = (who: MpassIdentity, workspace: any, policy = LINK_OFF) =>
+      service.resolveUser(who, workspace, policy);
 
     const accountsFor = (workspaceId: string) =>
       db
@@ -83,8 +92,8 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       const workspace = await newWorkspace();
       const who = identity();
 
-      const first = await service.resolveUser(who, workspace);
-      const second = await service.resolveUser(who, workspace);
+      const first = await resolve(who, workspace);
+      const second = await resolve(who, workspace);
 
       expect(first).toMatchObject({ kind: 'user', created: true });
       expect(second).toMatchObject({ kind: 'user', created: false });
@@ -112,28 +121,57 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       expect(groupMembership).toHaveLength(1);
     });
 
-    it('links an existing local account with the same email', async () => {
+    it('refuses an unlinked identity whose email belongs to an existing user by default', async () => {
       const workspace = await newWorkspace();
-      const local = await localUser(workspace.id, 'owner@example.com');
+      await localUser(workspace.id, 'member@example.com');
 
-      const result = await service.resolveUser(
-        identity({ email: 'owner@example.com' }),
+      expect(
+        await resolve(identity({ email: 'member@example.com' }), workspace),
+      ).toEqual({ kind: 'refused', reason: 'email-belongs-to-existing-user' });
+      expect(await accountsFor(workspace.id)).toHaveLength(0);
+    });
+
+    it('links an existing Member by email when linking is enabled', async () => {
+      const workspace = await newWorkspace();
+      const local = await localUser(workspace.id, 'member@example.com');
+
+      const result = await resolve(
+        identity({ email: 'member@example.com' }),
         workspace,
+        LINK_ON,
       );
 
       expect(result).toMatchObject({ kind: 'user', created: false });
       expect((result as any).user.id).toBe(local.id);
-      expect((result as any).user.role).toBe('owner');
     });
+
+    it.each(['owner', 'admin'] as const)(
+      'never links to an existing %s, even with linking enabled',
+      async (role) => {
+        const workspace = await newWorkspace();
+        await localUser(workspace.id, 'boss@example.com', role);
+
+        expect(
+          await resolve(
+            identity({ email: 'boss@example.com' }),
+            workspace,
+            LINK_ON,
+          ),
+        ).toEqual({ kind: 'refused', reason: 'privileged-account' });
+        expect(await accountsFor(workspace.id)).toHaveLength(0);
+      },
+    );
 
     it('refuses a second identity claiming an already linked email', async () => {
       const workspace = await newWorkspace();
       const email = 'shared@example.com';
-      await service.resolveUser(identity({ email }), workspace);
+      await resolve(identity({ email }), workspace);
 
-      const result = await service.resolveUser(identity({ email }), workspace);
-
-      expect(result).toEqual({
+      expect(await resolve(identity({ email }), workspace)).toEqual({
+        kind: 'refused',
+        reason: 'email-belongs-to-existing-user',
+      });
+      expect(await resolve(identity({ email }), workspace, LINK_ON)).toEqual({
         kind: 'refused',
         reason: 'email-linked-to-other-identity',
       });
@@ -143,9 +181,9 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
     it('follows an email change for a linked identity', async () => {
       const workspace = await newWorkspace();
       const who = identity({ email: 'old@example.com' });
-      const { user } = (await service.resolveUser(who, workspace)) as any;
+      const { user } = (await resolve(who, workspace)) as any;
 
-      const result = await service.resolveUser(
+      const result = await resolve(
         { ...who, email: 'new@example.com' },
         workspace,
       );
@@ -159,12 +197,9 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       const workspace = await newWorkspace();
       await localUser(workspace.id, 'taken@example.com');
       const who = identity({ email: 'mine@example.com' });
-      const { user } = (await service.resolveUser(who, workspace)) as any;
+      const { user } = (await resolve(who, workspace)) as any;
 
-      await service.resolveUser(
-        { ...who, email: 'taken@example.com' },
-        workspace,
-      );
+      await resolve({ ...who, email: 'taken@example.com' }, workspace);
 
       const stored = await userRepo.findById(user.id, workspace.id);
       expect(stored.email).toBe('mine@example.com');
@@ -173,14 +208,15 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
     it('refuses an unknown identity without an email but accepts a linked one', async () => {
       const workspace = await newWorkspace();
       const who = identity();
-      await service.resolveUser(who, workspace);
+      await resolve(who, workspace);
 
-      expect(
-        await service.resolveUser(identity({ email: null }), workspace),
-      ).toEqual({ kind: 'refused', reason: 'missing-email' });
-      expect(
-        await service.resolveUser({ ...who, email: null }, workspace),
-      ).toMatchObject({ kind: 'user' });
+      expect(await resolve(identity({ email: null }), workspace)).toEqual({
+        kind: 'refused',
+        reason: 'missing-email',
+      });
+      expect(await resolve({ ...who, email: null }, workspace)).toMatchObject({
+        kind: 'user',
+      });
     });
 
     it('refuses a deactivated user', async () => {
@@ -193,9 +229,10 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
         .execute();
 
       expect(
-        await service.resolveUser(
+        await resolve(
           identity({ email: 'gone@example.com' }),
           workspace,
+          LINK_ON,
         ),
       ).toEqual({ kind: 'refused', reason: 'inactive' });
     });
@@ -205,7 +242,7 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       const who = identity();
 
       const results = await Promise.all(
-        Array.from({ length: 5 }, () => service.resolveUser(who, workspace)),
+        Array.from({ length: 5 }, () => resolve(who, workspace)),
       );
 
       const userIds = new Set(results.map((r: any) => r.user.id));

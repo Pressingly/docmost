@@ -234,6 +234,11 @@ export class EnvironmentVariables {
   @IsOptional()
   @IsString()
   SMB_CORPORATE_ID: string;
+
+  @IsOptional()
+  @ValidateIf((obj) => obj.MPASS_LINK_BY_EMAIL !== '')
+  @IsIn(['true', 'false'])
+  MPASS_LINK_BY_EMAIL: string;
 }
 
 export function validate(config: Record<string, any>) {

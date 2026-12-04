@@ -53,11 +53,13 @@ function setup(opts: {
   linkedUserId?: string | null;
   resolution?: any;
   corporateId?: string;
+  linkByEmail?: boolean;
 }) {
   const sessions = opts.sessions ?? {};
   const environmentService = {
     getMpassEdgeSecret: () => SECRET,
     getSmbCorporateId: () => opts.corporateId ?? '',
+    isMpassLinkByEmail: () => opts.linkByEmail ?? false,
     getCookieExpiresIn: () => new Date(Date.now() + 1000),
     isHttps: () => true,
   };
@@ -185,7 +187,7 @@ describe('MpassSessionService.handle', () => {
   });
 
   it('issues a session and authenticates the same request when no cookie is present', async () => {
-    const { service, sessionService } = setup({
+    const { service, sessionService, accountService } = setup({
       resolution: { kind: 'user', user: BOB, created: true },
     });
     const request = buildRequest({});
@@ -194,6 +196,11 @@ describe('MpassSessionService.handle', () => {
     await service.handle(request, reply);
 
     expect(sessionService.createSessionAndToken).toHaveBeenCalledWith(BOB);
+    expect(accountService.resolveUser).toHaveBeenCalledWith(
+      expect.objectContaining({ sub: 'sub-bob' }),
+      WORKSPACE,
+      { linkByEmail: false },
+    );
     expect(reply.setCookie).toHaveBeenCalledWith(
       'authToken',
       'new-token-user-bob',

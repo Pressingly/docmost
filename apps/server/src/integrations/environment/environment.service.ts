@@ -237,6 +237,13 @@ export class EnvironmentService {
     return this.getConfigValue('MPASS_LOGOUT_URL', '');
   }
 
+  isMpassLinkByEmail(): boolean {
+    return (
+      this.getConfigValue('MPASS_LINK_BY_EMAIL', 'false').toLowerCase() ===
+      'true'
+    );
+  }
+
   getSmbCorporateId(): string {
     return this.getConfigValue('SMB_CORPORATE_ID', '').trim();
   }

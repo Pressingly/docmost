@@ -83,6 +83,7 @@ export class MpassSessionService {
     const resolution = await this.accountService.resolveUser(
       identity,
       workspace,
+      { linkByEmail: this.environmentService.isMpassLinkByEmail() },
     );
     if (resolution.kind === 'user' && isSameUser(current, resolution.user.id)) {
       return;

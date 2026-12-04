@@ -28,7 +28,18 @@ import {
 export type MpassRefusalReason =
   | 'missing-email'
   | 'inactive'
+  | 'email-belongs-to-existing-user'
+  | 'privileged-account'
   | 'email-linked-to-other-identity';
+
+export interface MpassLinkPolicy {
+  linkByEmail: boolean;
+}
+
+const PRIVILEGED_ROLES: ReadonlySet<string> = new Set([
+  UserRole.OWNER,
+  UserRole.ADMIN,
+]);
 
 export type MpassResolution =
   | { kind: 'user'; user: User; created: boolean }
@@ -70,6 +81,7 @@ export class MpassAccountService {
   async resolveUser(
     identity: MpassIdentity,
     workspace: Workspace,
+    policy: MpassLinkPolicy,
   ): Promise<MpassResolution> {
     const resolution = await executeTx(this.db, async (trx) => {
       await this.lockProvisioning(trx, workspace.id);
@@ -94,7 +106,7 @@ export class MpassAccountService {
         { trx },
       );
       if (existing) {
-        return this.linkExisting(trx, existing, providerId, identity.sub);
+        return this.linkExisting(trx, existing, providerId, identity, policy);
       }
 
       const user = await this.createMember(trx, identity, workspace);
@@ -180,13 +192,17 @@ export class MpassAccountService {
     return { ...user, email };
   }
 
+  // Email headers are not proof of ownership (unverified emails pass the edge), so linking is opt-in.
   private async linkExisting(
     trx: KyselyTransaction,
     user: User,
     providerId: string,
-    sub: string,
+    identity: MpassIdentity,
+    policy: MpassLinkPolicy,
   ): Promise<MpassResolution> {
+    if (!policy.linkByEmail) return refuse('email-belongs-to-existing-user');
     if (isUserDisabled(user)) return refuse('inactive');
+    if (PRIVILEGED_ROLES.has(user.role)) return refuse('privileged-account');
 
     const priorLink = await trx
       .selectFrom('authAccounts')
@@ -196,7 +212,13 @@ export class MpassAccountService {
       .executeTakeFirst();
     if (priorLink) return refuse('email-linked-to-other-identity');
 
-    await this.insertAccount(trx, user.id, providerId, sub, user.workspaceId);
+    await this.insertAccount(
+      trx,
+      user.id,
+      providerId,
+      identity.sub,
+      user.workspaceId,
+    );
     return { kind: 'user', user, created: false };
   }
 

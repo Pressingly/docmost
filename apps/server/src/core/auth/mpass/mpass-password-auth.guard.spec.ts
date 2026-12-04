@@ -156,6 +156,14 @@ describe('environment validation', () => {
     ).toEqual([]);
   });
 
+  it('validates the link-by-email flag', async () => {
+    expect(await errorsFor({ MPASS_LINK_BY_EMAIL: '' })).toEqual([]);
+    expect(await errorsFor({ MPASS_LINK_BY_EMAIL: 'true' })).toEqual([]);
+    expect(await errorsFor({ MPASS_LINK_BY_EMAIL: 'yes' })).toContain(
+      'MPASS_LINK_BY_EMAIL',
+    );
+  });
+
   it('rejects an unrecognised header SSO flag', async () => {
     expect(await errorsFor({ MPASS_HEADER_SSO: 'yes' })).toContain(
       'MPASS_HEADER_SSO',
