@@ -212,6 +212,7 @@ export class EnvironmentVariables {
   CLICKHOUSE_URL: string;
 
   @IsOptional()
+  @ValidateIf((obj) => obj.MPASS_HEADER_SSO !== '')
   @IsIn(['true', 'false'])
   MPASS_HEADER_SSO: string;
 
@@ -224,7 +225,9 @@ export class EnvironmentVariables {
   MPASS_EDGE_SECRET: string;
 
   @IsOptional()
-  @ValidateIf((obj) => obj.MPASS_LOGOUT_URL != '' && obj.MPASS_LOGOUT_URL != null)
+  @ValidateIf(
+    (obj) => obj.MPASS_LOGOUT_URL != '' && obj.MPASS_LOGOUT_URL != null,
+  )
   @IsUrl({ protocols: ['http', 'https'], require_tld: false })
   MPASS_LOGOUT_URL: string;
 }

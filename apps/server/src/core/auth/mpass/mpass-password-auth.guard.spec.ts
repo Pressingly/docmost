@@ -142,6 +142,14 @@ describe('environment validation', () => {
 
   it('needs no mPass settings when header SSO is off', async () => {
     expect(await errorsFor({})).toEqual([]);
+    expect(await errorsFor({ MPASS_HEADER_SSO: '' })).toEqual([]);
+    expect(await errorsFor({ MPASS_HEADER_SSO: 'false' })).toEqual([]);
+  });
+
+  it('rejects an unrecognised header SSO flag', async () => {
+    expect(await errorsFor({ MPASS_HEADER_SSO: 'yes' })).toContain(
+      'MPASS_HEADER_SSO',
+    );
   });
 
   it('requires a 32+ character edge secret when header SSO is on', async () => {
