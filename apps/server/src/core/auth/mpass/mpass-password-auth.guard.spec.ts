@@ -47,6 +47,9 @@ describe('MpassPasswordAuthGuard', () => {
     [AuthController, 'passwordReset'],
     [AuthController, 'verifyResetToken'],
     [WorkspaceController, 'acceptInvite'],
+    [WorkspaceController, 'inviteUser'],
+    [WorkspaceController, 'resendInvite'],
+    [WorkspaceController, 'getInviteLink'],
   ])('guards %p.%s', (controller, method) => {
     expect(guardsOn(controller, method)).toContain(MpassPasswordAuthGuard);
   });

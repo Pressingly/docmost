@@ -245,6 +245,7 @@ export class WorkspaceController {
     );
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/create')
   async inviteUser(
@@ -266,6 +267,7 @@ export class WorkspaceController {
     );
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/resend')
   async resendInvite(
@@ -346,6 +348,7 @@ export class WorkspaceController {
     return this.workspaceService.checkHostname(checkHostnameDto.hostname);
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/link')
   async getInviteLink(
