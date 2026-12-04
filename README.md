@@ -37,12 +37,8 @@ To get started with Docmost, please refer to our [documentation](https://docmost
 
 ### License
 Docmost core is licensed under the open-source AGPL 3.0 license.  
-Enterprise features are available under an enterprise license (Enterprise Edition).  
 
-All files in the following directories are licensed under the Docmost Enterprise license defined in `packages/ee/License`.
-  - apps/server/src/ee
-  - apps/client/src/ee
-  - packages/ee
+This fork contains no Docmost Enterprise code. `apps/client/src/ee` holds only clean-room stubs written from the AGPL core call sites and is licensed under AGPL 3.0 like the rest of the fork; `packages/ee` and `packages/base-formula` are removed and the `apps/server/src/ee` submodule is never initialised. `scripts/check-no-ee.sh` (run in the Dockerfile) fails the build if enterprise code reappears; the stub files are listed in `ee-stub-manifest.txt`.
 
 ### Contributing
 
