@@ -16,6 +16,12 @@ import {
 } from './mpass-identity';
 import { MpassAccountService } from './mpass-account.service';
 import {
+  prefersHtml,
+  REFUSAL_HTML,
+  REFUSAL_MESSAGE,
+  RefusalLogLimiter,
+} from './mpass-refusal';
+import {
   AUTH_COOKIE,
   CurrentSession,
   hasBearerToken,
@@ -26,6 +32,7 @@ import {
 @Injectable()
 export class MpassSessionService {
   private readonly logger = new Logger(MpassSessionService.name);
+  private readonly refusalLog = new RefusalLogLimiter();
 
   constructor(
     private readonly environmentService: EnvironmentService,
@@ -56,9 +63,7 @@ export class MpassSessionService {
         this.environmentService.getSmbCorporateId(),
       )
     ) {
-      this.logger.warn(
-        `mPass sign-in refused for sub ${identity.sub}: corporate tenant mismatch`,
-      );
+      this.logRefusal(identity.sub, 'corporate-tenant-mismatch');
       await this.revokeCurrentSession(request, workspace.id);
       this.refuse(reply, request);
       return;
@@ -98,6 +103,7 @@ export class MpassSessionService {
     }
 
     if (resolution.kind === 'refused') {
+      this.logRefusal(identity.sub, resolution.reason);
       this.refuse(reply, request);
       return;
     }
@@ -179,11 +185,21 @@ export class MpassSessionService {
 
   private refuse(reply: FastifyReply, request: FastifyRequest) {
     this.clearAuthCookie(reply, request);
-    reply.code(403).send({
+    reply.code(403);
+    if (prefersHtml(request.headers.accept)) {
+      reply.type('text/html; charset=utf-8').send(REFUSAL_HTML);
+      return;
+    }
+    reply.send({
       statusCode: 403,
       error: 'Forbidden',
-      message: 'Your mPass account cannot access this workspace.',
+      message: REFUSAL_MESSAGE,
     });
+  }
+
+  private logRefusal(sub: string, reason: string) {
+    if (!this.refusalLog.shouldLog(`${sub}:${reason}`, Date.now())) return;
+    this.logger.warn(`mPass sign-in refused for sub ${sub}: ${reason}`);
   }
 
   private clearAuthCookie(reply: FastifyReply, request: FastifyRequest) {

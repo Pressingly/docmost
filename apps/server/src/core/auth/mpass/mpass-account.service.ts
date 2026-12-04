@@ -274,13 +274,7 @@ export class MpassAccountService {
   }
 
   private logResolution(sub: string, resolution: MpassResolution) {
-    if (resolution.kind === 'refused') {
-      this.logger.warn(
-        `mPass sign-in refused for sub ${sub}: ${resolution.reason}`,
-      );
-      return;
-    }
-    if (resolution.created) {
+    if (resolution.kind === 'user' && resolution.created) {
       this.logger.log(
         `mPass created user ${resolution.user.id} for sub ${sub}`,
       );

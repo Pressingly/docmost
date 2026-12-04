@@ -45,6 +45,7 @@ function buildReply() {
     send: jest.fn(),
   };
   reply.code = jest.fn(() => reply);
+  reply.type = jest.fn(() => reply);
   return reply;
 }
 
@@ -397,6 +398,57 @@ describe('MpassSessionService.handle', () => {
       );
 
       expect(reply.code).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('refusal responses', () => {
+    const refusedSetup = () =>
+      setup({ resolution: { kind: 'refused', reason: 'inactive' } });
+
+    it('answers a browser navigation with a plain HTML page', async () => {
+      const { service } = refusedSetup();
+      const reply = buildReply();
+
+      await service.handle(
+        buildRequest({ url: '/home', headers: { accept: 'text/html' } }),
+        reply,
+      );
+
+      expect(reply.code).toHaveBeenCalledWith(403);
+      expect(reply.type).toHaveBeenCalledWith('text/html; charset=utf-8');
+      const body = reply.send.mock.calls[0][0];
+      expect(body).toContain('Access denied');
+      expect(body).not.toContain('bob@x.co');
+      expect(body).not.toContain('sub-bob');
+    });
+
+    it('answers API calls with JSON', async () => {
+      const { service } = refusedSetup();
+      const reply = buildReply();
+
+      await service.handle(
+        buildRequest({ headers: { accept: 'application/json' } }),
+        reply,
+      );
+
+      expect(reply.type).not.toHaveBeenCalled();
+      expect(reply.send).toHaveBeenCalledWith(
+        expect.objectContaining({ statusCode: 403 }),
+      );
+    });
+
+    it('logs a repeated refusal for the same sub once per minute, without the email', async () => {
+      const { service } = refusedSetup();
+      const warn = jest
+        .spyOn((service as any).logger, 'warn')
+        .mockImplementation(() => undefined);
+
+      await service.handle(buildRequest({}), buildReply());
+      await service.handle(buildRequest({}), buildReply());
+
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain('sub-bob');
+      expect(warn.mock.calls[0][0]).not.toContain('bob@x.co');
     });
   });
 });
