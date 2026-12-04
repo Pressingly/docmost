@@ -25,19 +25,35 @@ describe("resolveLogoutTarget", () => {
 });
 
 describe("planSessionRecovery", () => {
-  it("reloads on the first 401", () => {
-    expect(planSessionRecovery(memoryStorage(), 1_000_000)).toBe("reload");
+  const LOADED = 1_000_000;
+
+  it("reloads on the first 401 of a page load", () => {
+    expect(planSessionRecovery(memoryStorage(), LOADED + 50, LOADED)).toBe(
+      "reload",
+    );
   });
 
-  it("gives up on a second 401 within the window", () => {
+  it("waits for the pending reload on further 401s of the same page load", () => {
     const storage = memoryStorage();
-    planSessionRecovery(storage, 1_000_000);
-    expect(planSessionRecovery(storage, 1_010_000)).toBe("give-up");
+    planSessionRecovery(storage, LOADED + 50, LOADED);
+    expect(planSessionRecovery(storage, LOADED + 60, LOADED)).toBe("wait");
+  });
+
+  it("gives up when the reloaded page still gets a 401 within the window", () => {
+    const storage = memoryStorage();
+    planSessionRecovery(storage, LOADED + 50, LOADED);
+    const reloadedAt = LOADED + 500;
+    expect(planSessionRecovery(storage, reloadedAt + 50, reloadedAt)).toBe(
+      "give-up",
+    );
   });
 
   it("reloads again once the window has passed", () => {
     const storage = memoryStorage();
-    planSessionRecovery(storage, 1_000_000);
-    expect(planSessionRecovery(storage, 1_031_000)).toBe("reload");
+    planSessionRecovery(storage, LOADED + 50, LOADED);
+    const laterLoad = LOADED + 60_000;
+    expect(planSessionRecovery(storage, laterLoad + 50, laterLoad)).toBe(
+      "reload",
+    );
   });
 });

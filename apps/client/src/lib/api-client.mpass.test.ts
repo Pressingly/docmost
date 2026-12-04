@@ -53,15 +53,27 @@ describe("api client on 401 with mPass header SSO", () => {
     expect(location.href).toBe(PAGE_URL);
   });
 
-  it("stops reloading when the session cannot be recovered", async () => {
-    await api
-      .post("/pages/info", undefined, { adapter: respondWith(401) })
-      .catch(() => undefined);
+  it("reloads once for parallel 401s of the same page load", async () => {
+    await Promise.all([
+      api.post("/pages/info", undefined, { adapter: respondWith(401) }),
+      api.post("/spaces/info", undefined, { adapter: respondWith(401) }),
+    ]).catch(() => undefined);
+
+    expect(location.reload).toHaveBeenCalledTimes(1);
+    expect(location.href).toBe(PAGE_URL);
+  });
+
+  it("stops reloading when the reloaded page still gets a 401", async () => {
+    window.sessionStorage.setItem(
+      "mpass-sso-recovery-at",
+      String(performance.timeOrigin - 1_000),
+    );
+
     await api
       .post("/pages/info", undefined, { adapter: respondWith(401) })
       .catch(() => undefined);
 
-    expect(location.reload).toHaveBeenCalledTimes(1);
+    expect(location.reload).not.toHaveBeenCalled();
     expect(location.href).toBe("/login");
   });
 });

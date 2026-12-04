@@ -16,23 +16,32 @@ export function resolveLogoutTarget(logoutUrl: string | undefined): string {
   }
 }
 
+export type RecoveryPlan = "reload" | "wait" | "give-up";
+
 export function planSessionRecovery(
   storage: RecoveryStorage,
   now: number,
-): "reload" | "give-up" {
+  pageLoadedAt: number,
+): RecoveryPlan {
   const lastAttempt = Number(storage.getItem(RECOVERY_KEY) ?? 0);
+  if (lastAttempt >= pageLoadedAt) return "wait";
   if (now - lastAttempt < RECOVERY_WINDOW_MS) return "give-up";
   storage.setItem(RECOVERY_KEY, String(now));
   return "reload";
 }
 
 export function recoverSsoSession() {
+  const plan = planSessionRecovery(
+    window.sessionStorage,
+    Date.now(),
+    performance.timeOrigin,
+  );
   // The edge re-authenticates every request, so a reload is enough to get a fresh session cookie.
-  if (planSessionRecovery(window.sessionStorage, Date.now()) === "reload") {
+  if (plan === "reload") {
     window.location.reload();
     return;
   }
-  if (window.location.pathname !== APP_ROUTE.AUTH.LOGIN) {
+  if (plan === "give-up" && window.location.pathname !== APP_ROUTE.AUTH.LOGIN) {
     window.location.href = APP_ROUTE.AUTH.LOGIN;
   }
 }
