@@ -93,7 +93,7 @@ export class MpassAccountService {
         trx,
       );
       if (linkedUserId) {
-        return this.resolveLinked(trx, linkedUserId, identity, workspace.id);
+        return this.resolveLinked(trx, linkedUserId, workspace.id);
       }
 
       if (!identity.email) {
@@ -159,37 +159,15 @@ export class MpassAccountService {
     return created.id;
   }
 
+  // The sub is the identity; the email is an unverified label set once at creation, so it is never followed.
   private async resolveLinked(
     trx: KyselyTransaction,
     userId: string,
-    identity: MpassIdentity,
     workspaceId: string,
   ): Promise<MpassResolution> {
     const user = await this.userRepo.findById(userId, workspaceId, { trx });
     if (!user || isUserDisabled(user)) return refuse('inactive');
-
-    const synced = await this.syncEmail(trx, user, identity.email, workspaceId);
-    return { kind: 'user', user: synced, created: false };
-  }
-
-  private async syncEmail(
-    trx: KyselyTransaction,
-    user: User,
-    email: string | null,
-    workspaceId: string,
-  ): Promise<User> {
-    if (!email || email === user.email.toLowerCase()) return user;
-
-    const holder = await this.userRepo.findByEmail(email, workspaceId, { trx });
-    if (holder) {
-      this.logger.warn(
-        `mPass email change for user ${user.id} not applied: address belongs to user ${holder.id}`,
-      );
-      return user;
-    }
-
-    await this.userRepo.updateUser({ email }, user.id, workspaceId, trx);
-    return { ...user, email };
+    return { kind: 'user', user, created: false };
   }
 
   // Email headers are not proof of ownership (unverified emails pass the edge), so linking is opt-in.

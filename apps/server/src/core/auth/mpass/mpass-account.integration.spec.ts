@@ -178,7 +178,7 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       expect(await accountsFor(workspace.id)).toHaveLength(1);
     });
 
-    it('follows an email change for a linked identity', async () => {
+    it('keeps the stored email when the mPass email changes', async () => {
       const workspace = await newWorkspace();
       const who = identity({ email: 'old@example.com' });
       const { user } = (await resolve(who, workspace)) as any;
@@ -190,19 +190,10 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
 
       expect((result as any).user.id).toBe(user.id);
       const stored = await userRepo.findById(user.id, workspace.id);
-      expect(stored.email).toBe('new@example.com');
-    });
-
-    it('keeps the old email when the new one belongs to someone else', async () => {
-      const workspace = await newWorkspace();
-      await localUser(workspace.id, 'taken@example.com');
-      const who = identity({ email: 'mine@example.com' });
-      const { user } = (await resolve(who, workspace)) as any;
-
-      await resolve({ ...who, email: 'taken@example.com' }, workspace);
-
-      const stored = await userRepo.findById(user.id, workspace.id);
-      expect(stored.email).toBe('mine@example.com');
+      expect(stored.email).toBe('old@example.com');
+      expect(
+        await userRepo.findByEmail('new@example.com', workspace.id),
+      ).toBeUndefined();
     });
 
     it('refuses an unknown identity without an email but accepts a linked one', async () => {
