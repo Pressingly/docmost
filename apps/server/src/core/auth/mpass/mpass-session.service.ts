@@ -54,9 +54,7 @@ export class MpassSessionService {
     );
     if (!identity) return;
 
-    const workspace = await this.resolveWorkspace(request);
-    if (!workspace) return;
-
+    // Checked before the workspace lookup, so a foreign tenant cannot reach /api/auth/setup on a fresh install.
     if (
       !isCorporateTenantAllowed(
         headers,
@@ -64,10 +62,14 @@ export class MpassSessionService {
       )
     ) {
       this.logRefusal(identity.sub, 'corporate-tenant-mismatch');
-      await this.revokeCurrentSession(request, workspace.id);
+      const existing = await this.resolveWorkspace(request);
+      if (existing) await this.revokeCurrentSession(request, existing.id);
       this.refuse(reply, request);
       return;
     }
+
+    const workspace = await this.resolveWorkspace(request);
+    if (!workspace) return;
 
     if (hasBearerToken(headers)) {
       // JwtStrategy prefers the cookie over the bearer token, so a cookie would otherwise ride along unchecked.

@@ -378,6 +378,26 @@ describe('MpassSessionService.handle', () => {
       expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
     });
 
+    it('refuses a non-corporate token before setup, when no workspace exists', async () => {
+      const { service, sessionService } = setup({ corporateId: 'corp-1' });
+      const request = buildRequest({
+        url: '/api/auth/setup',
+        headers: {
+          [MPASS_HEADERS.accessToken]: accessToken({
+            'custom:is_corporate': 'false',
+          }),
+        },
+      });
+      request.raw = {};
+      (service as any).workspaceRepo.findFirst = jest.fn(async () => undefined);
+      const reply = buildReply();
+
+      await service.handle(request, reply);
+
+      expect(reply.code).toHaveBeenCalledWith(403);
+      expect(sessionService.revokeSession).not.toHaveBeenCalled();
+    });
+
     it('refuses a missing access token header when enforced', async () => {
       const { service, accountService } = setup({ corporateId: 'corp-1' });
       const reply = buildReply();
