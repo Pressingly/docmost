@@ -158,6 +158,50 @@ describe('MpassSessionService.handle', () => {
     expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
   });
 
+  it("refuses another user's session token sent as a bearer token", async () => {
+    const { service, sessionService } = setup({
+      sessions: { 'alice-token': { userId: ALICE.id } },
+      linkedUserId: BOB.id,
+    });
+    const request = buildRequest({
+      headers: { authorization: 'Bearer alice-token' },
+    });
+    const reply = buildReply();
+
+    await service.handle(request, reply);
+
+    expect(reply.code).toHaveBeenCalledWith(403);
+    expect(sessionService.revokeSession).not.toHaveBeenCalled();
+    expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
+  });
+
+  it("allows the edge user's own session token as a bearer token", async () => {
+    const { service } = setup({
+      sessions: { 'bob-token': { userId: BOB.id } },
+      linkedUserId: BOB.id,
+    });
+    const reply = buildReply();
+
+    await service.handle(
+      buildRequest({ headers: { authorization: 'Bearer bob-token' } }),
+      reply,
+    );
+
+    expect(reply.code).not.toHaveBeenCalled();
+  });
+
+  it('leaves API-key and OAuth bearer tokens to JwtStrategy', async () => {
+    const { service } = setup({ linkedUserId: BOB.id });
+    const reply = buildReply();
+
+    await service.handle(
+      buildRequest({ headers: { authorization: 'Bearer api-key-jwt' } }),
+      reply,
+    );
+
+    expect(reply.code).not.toHaveBeenCalled();
+  });
+
   it('leaves non-edge bearer requests untouched', async () => {
     const { service } = setup({});
     const request = buildRequest({

@@ -8,7 +8,10 @@ import { EnvironmentService } from '../../../integrations/environment/environmen
 import { TokenService } from '../services/token.service';
 import { SessionService } from '../../session/session.service';
 import { JwtPayload, JwtType } from '../dto/jwt-payload';
-import { isUserDisabled } from '../../../common/helpers';
+import {
+  extractBearerTokenFromHeader,
+  isUserDisabled,
+} from '../../../common/helpers';
 import {
   HeaderBag,
   isCorporateTenantAllowed,
@@ -74,6 +77,12 @@ export class MpassSessionService {
     if (hasBearerToken(headers)) {
       // JwtStrategy prefers the cookie over the bearer token, so a cookie would otherwise ride along unchecked.
       this.dropRequestCookie(request);
+      if (
+        await this.isForeignSessionBearer(request, identity.sub, workspace.id)
+      ) {
+        this.logRefusal(identity.sub, 'bearer-session-of-another-user');
+        this.refuse(reply, request);
+      }
       return;
     }
 
@@ -118,6 +127,32 @@ export class MpassSessionService {
     this.logger.log(
       `mPass session issued for user ${resolution.user.id} (sub ${identity.sub})`,
     );
+  }
+
+  // API-key and OAuth tokens carry their own type and are left to JwtStrategy; only session tokens are bound to the edge identity.
+  private async isForeignSessionBearer(
+    request: FastifyRequest,
+    sub: string,
+    workspaceId: string,
+  ): Promise<boolean> {
+    const bearer = extractBearerTokenFromHeader(request);
+    if (!(await this.isSessionToken(bearer))) return false;
+
+    const [session, linkedUserId] = await Promise.all([
+      this.readCurrentSession(bearer, workspaceId),
+      this.accountService.findLinkedUserId(sub, workspaceId),
+    ]);
+    return !isSameUser(session, linkedUserId);
+  }
+
+  private async isSessionToken(token: string | undefined): Promise<boolean> {
+    if (!token) return false;
+    try {
+      await this.tokenService.verifyJwt(token, JwtType.ACCESS);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private async revokeCurrentSession(
