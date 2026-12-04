@@ -8,15 +8,8 @@ import {
   IconUsersGroup,
   IconSpaces,
   IconBrush,
-  IconCoin,
-  IconLock,
-  IconKey,
   IconWorld,
-  IconSparkles,
   IconPlug,
-  IconHistory,
-  IconShieldCheck,
-  IconSpeakerphone,
 } from "@tabler/icons-react";
 import { Link, useLocation } from "react-router-dom";
 import classes from "./settings.module.css";
