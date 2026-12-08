@@ -12,6 +12,7 @@ const CORPORATE_TOKEN = accessToken({
 });
 
 const SECRET = 's'.repeat(40);
+const MCP_JWT = 'mcp-jwt';
 const WORKSPACE = { id: 'ws-1' } as any;
 const ALICE = {
   id: 'user-alice',
@@ -66,6 +67,9 @@ function setup(opts: {
   };
   const tokenService = {
     verifyJwt: jest.fn(async (token: string, type: string) => {
+      if (token === MCP_JWT && type === JwtType.MCP_ACCESS) {
+        return { sub: BOB.id, workspaceId: 'ws-1', type };
+      }
       const session = sessions[token];
       if (!session || type !== JwtType.ACCESS) throw new Error('invalid');
       return {
@@ -196,6 +200,35 @@ describe('MpassSessionService.handle', () => {
 
     await service.handle(
       buildRequest({ headers: { authorization: 'Bearer api-key-jwt' } }),
+      reply,
+    );
+
+    expect(reply.code).not.toHaveBeenCalled();
+  });
+
+  it('refuses an MCP token that arrives through the edge', async () => {
+    const { service } = setup({ linkedUserId: BOB.id });
+    const reply = buildReply();
+
+    await service.handle(
+      buildRequest({ headers: { authorization: `Bearer ${MCP_JWT}` } }),
+      reply,
+    );
+
+    expect(reply.code).toHaveBeenCalledWith(403);
+  });
+
+  it('leaves an MCP token on the internal host to JwtStrategy', async () => {
+    const { service } = setup({ linkedUserId: BOB.id });
+    const reply = buildReply();
+
+    await service.handle(
+      buildRequest({
+        headers: {
+          authorization: `Bearer ${MCP_JWT}`,
+          [MPASS_HEADERS.edgeSecret]: undefined,
+        },
+      }),
       reply,
     );
 

@@ -93,7 +93,7 @@ function idToken(
       iss: ISSUER,
       aud: AUDIENCE,
       iat: nowSeconds,
-      exp: nowSeconds + 600,
+      exp: nowSeconds + 7200,
       'custom:is_corporate': 'true',
       'custom:corporate_id': CORPORATE_ID,
       ...overrides,
@@ -320,6 +320,33 @@ function idToken(
       const lifetime = sessions[0].expiresAt.getTime() - Date.now();
       expect(lifetime).toBeGreaterThan(3500_000);
       expect(lifetime).toBeLessThanOrEqual(3600_000);
+    });
+
+    it('never outlives the id_token it was minted from', async () => {
+      const { sub, user } = await linkedUser();
+      const exp = Math.floor(Date.now() / 1000) + 120;
+
+      const response = await mint({ idToken: idToken(sub, { exp }) });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json().expires_in).toBeLessThanOrEqual(120);
+      const [session] = await activeMcpSessions(user.id);
+      expect(session.expiresAt.getTime()).toBeLessThanOrEqual(exp * 1000);
+      const claims = jwt.decode(response.json().access_token) as any;
+      expect(claims.exp).toBeLessThanOrEqual(exp);
+    });
+
+    it('leaves one active MCP session after concurrent mints', async () => {
+      const { sub, user } = await linkedUser();
+
+      const responses = await Promise.all(
+        Array.from({ length: 5 }, () => mint({ idToken: idToken(sub) })),
+      );
+
+      expect(responses.map((r) => r.statusCode)).toEqual([
+        200, 200, 200, 200, 200,
+      ]);
+      expect(await activeMcpSessions(user.id)).toHaveLength(1);
     });
 
     it.each([

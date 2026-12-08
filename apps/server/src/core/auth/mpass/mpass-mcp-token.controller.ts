@@ -12,6 +12,7 @@ import {
   NotFoundException,
   Post,
   Req,
+  ServiceUnavailableException,
   UnauthorizedException,
   UseGuards,
 } from '@nestjs/common';
@@ -56,12 +57,18 @@ export class McpMintSecretGuard implements CanActivate {
 function toHttpError(reason: McpMintRefusalReason) {
   switch (reason) {
     case 'invalid-scope':
-      return new BadRequestException('scope must be "read" or "read write"');
+      return new BadRequestException(
+        'scope must be "read", "write" or "read write"',
+      );
     case 'invalid-id-token':
     case 'missing-user-claim':
       return new UnauthorizedException('invalid_id_token');
     case 'not-linked':
       return new ForbiddenException(NOT_LINKED_MESSAGE);
+    case 'verifier-unavailable':
+      return new ServiceUnavailableException(
+        'The id_token signing keys are unavailable, retry shortly.',
+      );
     case 'corporate-tenant-mismatch':
     case 'inactive':
       return new ForbiddenException(

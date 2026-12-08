@@ -2,6 +2,7 @@ import {
   BadRequestException,
   ForbiddenException,
   NotFoundException,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
@@ -59,6 +60,7 @@ describe('MpassMcpTokenController', () => {
     ['not-linked', ForbiddenException],
     ['corporate-tenant-mismatch', ForbiddenException],
     ['inactive', ForbiddenException],
+    ['verifier-unavailable', ServiceUnavailableException],
   ] as const)('maps a %s refusal to %p', async (reason, httpError) => {
     const controller = new MpassMcpTokenController({
       mint: jest.fn(async () => {

@@ -21,6 +21,12 @@ export class IdTokenRejectedError extends Error {
   }
 }
 
+export class JwksUnavailableError extends Error {
+  constructor() {
+    super('id_token signing keys are unavailable');
+  }
+}
+
 const SIGNING_ALGORITHM = 'RS256';
 const CLOCK_TOLERANCE_SECONDS = 30;
 const JWKS_FETCH_TIMEOUT_MS = 5_000;
@@ -74,9 +80,9 @@ function readKid(token: string): string {
 function rejectionReason(error: unknown): string {
   if (error instanceof jwt.TokenExpiredError) return 'expired';
   if (error instanceof jwt.NotBeforeError) return 'not-yet-valid';
-  const message = error instanceof Error ? error.message : '';
-  if (message.includes('issuer')) return 'wrong-issuer';
-  if (message.includes('audience')) return 'wrong-audience';
+  if (!(error instanceof jwt.JsonWebTokenError)) return 'invalid';
+  if (error.message.startsWith('jwt issuer invalid')) return 'wrong-issuer';
+  if (error.message.startsWith('jwt audience invalid')) return 'wrong-audience';
   return 'invalid-signature';
 }
 
@@ -122,6 +128,9 @@ export class MpassIdTokenVerifier {
     if (typeof claims !== 'object' || claims.token_use !== 'id') {
       throw new IdTokenRejectedError('not-an-id-token');
     }
+    if (typeof claims.exp !== 'number') {
+      throw new IdTokenRejectedError('missing-exp');
+    }
     return claims;
   }
 
@@ -129,6 +138,7 @@ export class MpassIdTokenVerifier {
     if (this.isCacheStale()) await this.refresh();
     if (!this.keys.has(kid) && this.mayRefetch()) await this.refresh();
 
+    if (this.keys.size === 0) throw new JwksUnavailableError();
     const key = this.keys.get(kid);
     if (!key) throw new IdTokenRejectedError('unknown-kid');
     return key;
@@ -153,8 +163,7 @@ export class MpassIdTokenVerifier {
     try {
       this.keys = parseJwks(await this.fetchJwks(this.options.jwksUrl));
     } catch {
-      if (this.keys.size === 0)
-        throw new IdTokenRejectedError('jwks-unavailable');
+      return;
     } finally {
       this.fetchedAt = this.now();
     }

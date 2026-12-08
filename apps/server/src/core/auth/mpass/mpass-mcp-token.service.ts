@@ -20,6 +20,7 @@ import { hasCorporateClaims } from './mpass-identity';
 import {
   IdTokenClaims,
   IdTokenRejectedError,
+  JwksUnavailableError,
   MpassIdTokenVerifier,
 } from './mpass-id-token.verifier';
 import {
@@ -39,7 +40,8 @@ export type McpMintRefusalReason =
   | 'missing-user-claim'
   | 'corporate-tenant-mismatch'
   | 'not-linked'
-  | 'inactive';
+  | 'inactive'
+  | 'verifier-unavailable';
 
 export class McpMintRefusedError extends Error {
   constructor(readonly reason: McpMintRefusalReason) {
@@ -69,6 +71,10 @@ function readUserClaim(
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed === '' ? null : trimmed;
+}
+
+function nowInSeconds(): number {
+  return Math.floor(Date.now() / 1000);
 }
 
 function isMcpSession(session: UserSession): boolean {
@@ -117,26 +123,29 @@ export class MpassMcpTokenService {
       throw this.refuse('corporate-tenant-mismatch', sub);
     }
 
+    const issuedAt = nowInSeconds();
+    const expiresAt = Math.min(
+      issuedAt + config.tokenTtlSeconds,
+      Number(claims.exp),
+    );
+    const ttlSeconds = expiresAt - issuedAt;
+    if (ttlSeconds <= 0) throw this.refuse('invalid-id-token', sub);
+
     const user = await this.findLinkedActiveUser(sub, workspace.id);
     const sessionId = await this.replaceMcpSession(
       user,
-      config.tokenTtlSeconds,
+      new Date(expiresAt * 1000),
     );
     const scope = scopes.join(' ');
     const accessToken = await this.tokenService.generateMcpAccessToken({
       user,
       sessionId,
       scope,
-      expiresInSeconds: config.tokenTtlSeconds,
+      expiresInSeconds: ttlSeconds,
     });
 
     this.logger.log(`MCP token minted for user ${user.id} (sub ${sub})`);
-    return {
-      accessToken,
-      tokenType: 'Bearer',
-      expiresIn: config.tokenTtlSeconds,
-      scope,
-    };
+    return { accessToken, tokenType: 'Bearer', expiresIn: ttlSeconds, scope };
   }
 
   async authenticate(
@@ -189,6 +198,9 @@ export class MpassMcpTokenService {
     try {
       return await verifier.verify(idToken);
     } catch (error) {
+      if (error instanceof JwksUnavailableError) {
+        throw this.refuse('verifier-unavailable');
+      }
       if (!(error instanceof IdTokenRejectedError)) throw error;
       this.logger.warn(`MCP token mint refused: id_token ${error.reason}`);
       throw new McpMintRefusedError('invalid-id-token');
@@ -207,7 +219,7 @@ export class MpassMcpTokenService {
     return user;
   }
 
-  private replaceMcpSession(user: User, ttlSeconds: number): Promise<string> {
+  private replaceMcpSession(user: User, expiresAt: Date): Promise<string> {
     return executeTx(this.db, async (trx) => {
       await this.lockUserMcpSessions(trx, user.id);
       await this.revokeMcpSessions(trx, user.id, user.workspaceId);
@@ -218,7 +230,7 @@ export class MpassMcpTokenService {
           workspaceId: user.workspaceId,
           deviceName: MCP_SESSION_DEVICE_NAME,
           metadata: sql`jsonb_build_object('kind', ${MCP_SESSION_KIND}::text)`,
-          expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+          expiresAt,
         })
         .returning('id')
         .executeTakeFirstOrThrow();

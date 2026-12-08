@@ -1,6 +1,10 @@
 import { generateKeyPairSync, KeyObject } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
-import { MpassIdTokenVerifier, parseJwks } from './mpass-id-token.verifier';
+import {
+  JwksUnavailableError,
+  MpassIdTokenVerifier,
+  parseJwks,
+} from './mpass-id-token.verifier';
 
 const ISSUER = 'https://mpass-auth-proxy.test';
 const AUDIENCE = 'edge-client-id';
@@ -111,6 +115,18 @@ describe('MpassIdTokenVerifier', () => {
     await rejectsWith(verifier.verify(sign(overrides)), reason);
   });
 
+  it('refuses a token without an expiry', async () => {
+    const { verifier } = setup();
+
+    const withoutExp = jwt.sign(
+      JSON.stringify({ token_use: 'id', iss: ISSUER, aud: AUDIENCE }),
+      keyA.privateKey,
+      { algorithm: 'RS256', keyid: 'a' },
+    );
+
+    await rejectsWith(verifier.verify(withoutExp), 'missing-exp');
+  });
+
   it('tolerates small clock skew', async () => {
     const { verifier } = setup();
 
@@ -159,7 +175,9 @@ describe('MpassIdTokenVerifier', () => {
   it('reports an unreachable key set', async () => {
     const { verifier } = setup([new Error('connection refused')]);
 
-    await rejectsWith(verifier.verify(sign()), 'jwks-unavailable');
+    await expect(verifier.verify(sign())).rejects.toBeInstanceOf(
+      JwksUnavailableError,
+    );
   });
 
   it('keeps the last good keys when a refresh fails', async () => {

@@ -77,6 +77,11 @@ export class MpassSessionService {
     if (hasBearerToken(headers)) {
       // JwtStrategy prefers the cookie over the bearer token, so a cookie would otherwise ride along unchecked.
       this.dropRequestCookie(request);
+      if (await this.isMcpBearer(request)) {
+        this.logRefusal(identity.sub, 'mcp-token-on-public-host');
+        this.refuse(reply, request);
+        return;
+      }
       if (
         await this.isForeignSessionBearer(request, identity.sub, workspace.id)
       ) {
@@ -145,10 +150,25 @@ export class MpassSessionService {
     return !isSameUser(session, linkedUserId);
   }
 
-  private async isSessionToken(token: string | undefined): Promise<boolean> {
+  // MCP tokens are minted for the internal host only, so one arriving through the edge is out of place.
+  private isMcpBearer(request: FastifyRequest): Promise<boolean> {
+    return this.isTokenOfType(
+      extractBearerTokenFromHeader(request),
+      JwtType.MCP_ACCESS,
+    );
+  }
+
+  private isSessionToken(token: string | undefined): Promise<boolean> {
+    return this.isTokenOfType(token, JwtType.ACCESS);
+  }
+
+  private async isTokenOfType(
+    token: string | undefined,
+    type: JwtType,
+  ): Promise<boolean> {
     if (!token) return false;
     try {
-      await this.tokenService.verifyJwt(token, JwtType.ACCESS);
+      await this.tokenService.verifyJwt(token, type);
       return true;
     } catch {
       return false;
