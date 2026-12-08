@@ -196,6 +196,49 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       ).toBeUndefined();
     });
 
+    it('names a new Member from the email when the username is an mPass member id', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({
+        email: 'jane.doe@example.com',
+        preferredUsername: '1020010000027870',
+      });
+
+      const { user } = (await resolve(who, workspace)) as any;
+
+      expect(user.name).toBe('jane.doe');
+    });
+
+    it('replaces a stored member-id name on the next sign-in', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({
+        email: 'jane.doe@example.com',
+        preferredUsername: '1020010000027870',
+      });
+      const { user } = (await resolve(who, workspace)) as any;
+      await userRepo.updateUser(
+        { name: '1020010000027870' },
+        user.id,
+        workspace.id,
+      );
+
+      const result = (await resolve(who, workspace)) as any;
+
+      expect(result.user.name).toBe('jane.doe');
+      const stored = await userRepo.findById(user.id, workspace.id);
+      expect(stored.name).toBe('jane.doe');
+    });
+
+    it('keeps a name the user chose on later sign-ins', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({ preferredUsername: '1020010000027870' });
+      const { user } = (await resolve(who, workspace)) as any;
+      await userRepo.updateUser({ name: 'Jane Doe' }, user.id, workspace.id);
+
+      const result = (await resolve(who, workspace)) as any;
+
+      expect(result.user.name).toBe('Jane Doe');
+    });
+
     it('refuses an unknown identity without an email but accepts a linked one', async () => {
       const workspace = await newWorkspace();
       const who = identity();

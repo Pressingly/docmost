@@ -20,6 +20,7 @@ import {
 } from '../../workspace/workspace.util';
 import {
   deriveDisplayName,
+  hasMemberIdAsName,
   MPASS_PROVIDER_NAME,
   MPASS_PROVIDER_TYPE,
   MpassIdentity,
@@ -93,7 +94,7 @@ export class MpassAccountService {
         trx,
       );
       if (linkedUserId) {
-        return this.resolveLinked(trx, linkedUserId, workspace.id);
+        return this.resolveLinked(trx, linkedUserId, workspace.id, identity);
       }
 
       if (!identity.email) {
@@ -164,10 +165,31 @@ export class MpassAccountService {
     trx: KyselyTransaction,
     userId: string,
     workspaceId: string,
+    identity: MpassIdentity,
   ): Promise<MpassResolution> {
     const user = await this.userRepo.findById(userId, workspaceId, { trx });
     if (!user || isUserDisabled(user)) return refuse('inactive');
-    return { kind: 'user', user, created: false };
+    const named = await this.replaceMemberIdName(trx, user, identity);
+    return { kind: 'user', user: named, created: false };
+  }
+
+  // Accounts created before member ids were filtered carry the id as their name; a name the user chose is left alone.
+  private async replaceMemberIdName(
+    trx: KyselyTransaction,
+    user: User,
+    identity: MpassIdentity,
+  ): Promise<User> {
+    if (!identity.email || !hasMemberIdAsName(user.name, identity)) return user;
+    const name = deriveDisplayName(identity);
+    await this.userRepo.updateUser({ name }, user.id, user.workspaceId, trx);
+    this.auditService.log({
+      event: AuditEvent.USER_UPDATED,
+      resourceType: AuditResource.USER,
+      resourceId: user.id,
+      changes: { before: { name: user.name }, after: { name } },
+      metadata: { source: 'mpass' },
+    });
+    return { ...user, name };
   }
 
   // Email headers are not proof of ownership (unverified emails pass the edge), so linking is opt-in.
