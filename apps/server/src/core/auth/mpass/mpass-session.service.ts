@@ -79,7 +79,7 @@ export class MpassSessionService {
       this.dropRequestCookie(request);
       if (await this.isMcpBearer(request)) {
         this.logRefusal(identity.sub, 'mcp-token-on-public-host');
-        this.refuse(reply, request);
+        this.forbid(reply, request);
         return;
       }
       if (
@@ -242,6 +242,10 @@ export class MpassSessionService {
 
   private refuse(reply: FastifyReply, request: FastifyRequest) {
     this.clearAuthCookie(reply, request);
+    this.forbid(reply, request);
+  }
+
+  private forbid(reply: FastifyReply, request: FastifyRequest) {
     reply.code(403);
     if (prefersHtml(request.headers.accept)) {
       reply.type('text/html; charset=utf-8').send(REFUSAL_HTML);

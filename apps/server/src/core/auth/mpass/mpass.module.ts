@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Logger, Module } from '@nestjs/common';
 import { EnvironmentService } from '../../../integrations/environment/environment.service';
 import { TokenModule } from '../token.module';
 import { MpassAccountService } from './mpass-account.service';
@@ -14,6 +14,13 @@ import {
   McpMintSecretGuard,
   MpassMcpTokenController,
 } from './mpass-mcp-token.controller';
+
+const jwksLogger = new Logger('MpassIdTokenVerifier');
+
+function onJwksError(error: unknown) {
+  const reason = error instanceof Error ? error.message : String(error);
+  jwksLogger.warn(`id_token JWKS refresh failed: ${reason}`);
+}
 
 @Module({
   imports: [TokenModule],
@@ -31,7 +38,7 @@ import {
     {
       provide: MCP_ID_TOKEN_VERIFIER,
       useFactory: (config: McpMintConfig | null) =>
-        config ? new MpassIdTokenVerifier(config) : null,
+        config ? new MpassIdTokenVerifier({ ...config, onJwksError }) : null,
       inject: [MCP_MINT_CONFIG],
     },
   ],

@@ -172,12 +172,23 @@ describe('MpassIdTokenVerifier', () => {
     expect(fetchJwks).toHaveBeenCalledTimes(2);
   });
 
-  it('reports an unreachable key set', async () => {
-    const { verifier } = setup([new Error('connection refused')]);
+  it('reports an unreachable key set and logs the cause', async () => {
+    const onJwksError = jest.fn();
+    const verifier = new MpassIdTokenVerifier({
+      jwksUrl: 'https://mpass-auth-proxy.test/.well-known/jwks.json',
+      issuer: ISSUER,
+      audience: AUDIENCE,
+      fetchJwks: async () => {
+        throw new Error('connection refused');
+      },
+      now: () => NOW_MS,
+      onJwksError,
+    });
 
     await expect(verifier.verify(sign())).rejects.toBeInstanceOf(
       JwksUnavailableError,
     );
+    expect(onJwksError).toHaveBeenCalledWith(new Error('connection refused'));
   });
 
   it('keeps the last good keys when a refresh fails', async () => {

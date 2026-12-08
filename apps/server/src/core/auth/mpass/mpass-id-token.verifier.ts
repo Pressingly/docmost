@@ -11,6 +11,7 @@ export interface IdTokenVerifierOptions {
   audience: string;
   fetchJwks?: FetchJwks;
   now?: () => number;
+  onJwksError?: (error: unknown) => void;
   cacheTtlMs?: number;
   minRefetchIntervalMs?: number;
 }
@@ -162,8 +163,8 @@ export class MpassIdTokenVerifier {
   private async load(): Promise<void> {
     try {
       this.keys = parseJwks(await this.fetchJwks(this.options.jwksUrl));
-    } catch {
-      return;
+    } catch (error) {
+      this.options.onJwksError?.(error);
     } finally {
       this.fetchedAt = this.now();
     }

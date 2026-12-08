@@ -216,6 +216,7 @@ describe('MpassSessionService.handle', () => {
     );
 
     expect(reply.code).toHaveBeenCalledWith(403);
+    expect(reply.clearCookie).not.toHaveBeenCalled();
   });
 
   it('leaves an MCP token on the internal host to JwtStrategy', async () => {
