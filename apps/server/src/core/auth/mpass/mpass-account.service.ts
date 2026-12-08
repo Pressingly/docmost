@@ -181,6 +181,7 @@ export class MpassAccountService {
   ): Promise<User> {
     if (!identity.email || !hasMemberIdAsName(user.name, identity)) return user;
     const name = deriveDisplayName(identity);
+    if (name === user.name) return user;
     await this.userRepo.updateUser({ name }, user.id, user.workspaceId, trx);
     this.auditService.log({
       event: AuditEvent.USER_UPDATED,
