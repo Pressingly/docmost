@@ -1,6 +1,7 @@
 import * as crypto from 'node:crypto';
 import {
   deriveDisplayName,
+  hasMemberIdAsName,
   isCorporateTenantAllowed,
   isSafeLogoutUrl,
   isValidEdgeSecret,
@@ -139,6 +140,46 @@ describe('deriveDisplayName', () => {
         preferredUsername: null,
       }),
     ).toBe('jdoe');
+  });
+
+  it('falls back to the email local part when the username is an mPass member id', () => {
+    expect(
+      deriveDisplayName({
+        sub: 's',
+        email: 'jdoe@y.co',
+        preferredUsername: '1020010000027870',
+      }),
+    ).toBe('jdoe');
+  });
+
+  it('keeps a username that only contains digits among other characters', () => {
+    expect(
+      deriveDisplayName({
+        sub: 's',
+        email: 'jdoe@y.co',
+        preferredUsername: 'jane2',
+      }),
+    ).toBe('jane2');
+  });
+});
+
+describe('hasMemberIdAsName', () => {
+  const who = {
+    sub: 's',
+    email: 'jdoe@y.co',
+    preferredUsername: '1020010000027870',
+  };
+
+  it('is true for a name that is the identity member id', () => {
+    expect(hasMemberIdAsName('1020010000027870', who)).toBe(true);
+  });
+
+  it('is false for a name the user chose', () => {
+    expect(hasMemberIdAsName('Jane Doe', who)).toBe(false);
+  });
+
+  it('is false for a different all-digit name', () => {
+    expect(hasMemberIdAsName('12345', who)).toBe(false);
   });
 });
 

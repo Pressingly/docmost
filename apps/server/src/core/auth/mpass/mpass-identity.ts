@@ -81,12 +81,34 @@ export function readMpassIdentity(
   };
 }
 
-export function deriveDisplayName(identity: MpassIdentity): string {
+const MPASS_MEMBER_ID = /^\d+$/;
+
+export function isMpassMemberId(value: string | null): boolean {
+  return !!value && MPASS_MEMBER_ID.test(value);
+}
+
+function isUsableUsername(identity: MpassIdentity): boolean {
   const username = identity.preferredUsername;
-  const usable =
-    username && username !== identity.sub && !username.includes('@');
-  const name = usable ? username : (identity.email?.split('@')[0] ?? 'user');
+  return (
+    !!username &&
+    username !== identity.sub &&
+    !username.includes('@') &&
+    !isMpassMemberId(username)
+  );
+}
+
+export function deriveDisplayName(identity: MpassIdentity): string {
+  const name = isUsableUsername(identity)
+    ? identity.preferredUsername
+    : (identity.email?.split('@')[0] ?? 'user');
   return name.slice(0, MAX_NAME_LENGTH);
+}
+
+export function hasMemberIdAsName(
+  name: string,
+  identity: MpassIdentity,
+): boolean {
+  return isMpassMemberId(name) && name === identity.preferredUsername;
 }
 
 export function isSafeLogoutUrl(value: string): boolean {

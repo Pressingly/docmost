@@ -8,6 +8,7 @@ import { GroupRepo } from '@docmost/db/repos/group/group.repo';
 import { GroupUserRepo } from '@docmost/db/repos/group/group-user.repo';
 import { MpassAccountService } from './mpass-account.service';
 import { MpassIdentity } from './mpass-identity';
+import { AuditEvent } from '../../../common/events/audit-events';
 
 const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
 
@@ -17,6 +18,7 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
     let db: Kysely<DbInterface>;
     let service: MpassAccountService;
     let userRepo: UserRepo;
+    const auditService = { log: jest.fn() };
 
     beforeAll(() => {
       db = new Kysely<DbInterface>({
@@ -28,9 +30,12 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       userRepo = new UserRepo(db as any);
       const groupRepo = new GroupRepo(db as any);
       const groupUserRepo = new GroupUserRepo(db as any, groupRepo, userRepo);
-      service = new MpassAccountService(db as any, userRepo, groupUserRepo, {
-        log: jest.fn(),
-      } as any);
+      service = new MpassAccountService(
+        db as any,
+        userRepo,
+        groupUserRepo,
+        auditService as any,
+      );
     });
 
     afterAll(async () => {
@@ -194,6 +199,70 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       expect(
         await userRepo.findByEmail('new@example.com', workspace.id),
       ).toBeUndefined();
+    });
+
+    it('names a new Member from the email when the username is an mPass member id', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({
+        email: 'jane.doe@example.com',
+        preferredUsername: '1020010000027870',
+      });
+
+      const { user } = (await resolve(who, workspace)) as any;
+
+      expect(user.name).toBe('jane.doe');
+    });
+
+    it('replaces a stored member-id name on the next sign-in', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({
+        email: 'jane.doe@example.com',
+        preferredUsername: '1020010000027870',
+      });
+      const { user } = (await resolve(who, workspace)) as any;
+      await userRepo.updateUser(
+        { name: '1020010000027870' },
+        user.id,
+        workspace.id,
+      );
+
+      const result = (await resolve(who, workspace)) as any;
+
+      expect(result.user.name).toBe('jane.doe');
+      const stored = await userRepo.findById(user.id, workspace.id);
+      expect(stored.name).toBe('jane.doe');
+    });
+
+    it('leaves a member-id name alone when the email gives the same name', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({
+        email: '1020010000027870@example.com',
+        preferredUsername: '1020010000027870',
+      });
+      const { user } = (await resolve(who, workspace)) as any;
+      const before = await userRepo.findById(user.id, workspace.id);
+      auditService.log.mockClear();
+
+      const result = (await resolve(who, workspace)) as any;
+
+      expect(result.user.name).toBe('1020010000027870');
+      const stored = await userRepo.findById(user.id, workspace.id);
+      expect(stored.updatedAt).toEqual(before.updatedAt);
+      const renames = auditService.log.mock.calls.filter(
+        ([entry]) => entry.event === AuditEvent.USER_UPDATED,
+      );
+      expect(renames).toHaveLength(0);
+    });
+
+    it('keeps a name the user chose on later sign-ins', async () => {
+      const workspace = await newWorkspace();
+      const who = identity({ preferredUsername: '1020010000027870' });
+      const { user } = (await resolve(who, workspace)) as any;
+      await userRepo.updateUser({ name: 'Jane Doe' }, user.id, workspace.id);
+
+      const result = (await resolve(who, workspace)) as any;
+
+      expect(result.user.name).toBe('Jane Doe');
     });
 
     it('refuses an unknown identity without an email but accepts a linked one', async () => {
