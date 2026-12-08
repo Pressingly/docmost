@@ -4,6 +4,7 @@ import { Strategy } from 'passport-jwt';
 import { EnvironmentService } from '../../../integrations/environment/environment.service';
 import {
   JwtApiKeyPayload,
+  JwtMcpAccessPayload,
   JwtOAuthPayload,
   JwtPayload,
   JwtType,
@@ -15,6 +16,7 @@ import { SessionActivityService } from '../../session/session-activity.service';
 import { FastifyRequest } from 'fastify';
 import { extractBearerTokenFromHeader, isUserDisabled } from '../../../common/helpers';
 import { ModuleRef } from '@nestjs/core';
+import { MpassMcpTokenService } from '../mpass/mpass-mcp-token.service';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
@@ -27,6 +29,7 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
     private sessionActivityService: SessionActivityService,
     private readonly environmentService: EnvironmentService,
     private moduleRef: ModuleRef,
+    private readonly mpassMcpTokenService: MpassMcpTokenService,
   ) {
     super({
       jwtFromRequest: (req: FastifyRequest) => {
@@ -40,7 +43,11 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
 
   async validate(
     req: any,
-    payload: JwtPayload | JwtApiKeyPayload | JwtOAuthPayload,
+    payload:
+      | JwtPayload
+      | JwtApiKeyPayload
+      | JwtOAuthPayload
+      | JwtMcpAccessPayload,
   ) {
     if (!payload.workspaceId) {
       throw new UnauthorizedException();
@@ -65,6 +72,16 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         payload as JwtOAuthPayload,
       );
       return { ...authResult, authType: JwtType.OAUTH_ACCESS };
+    }
+
+    if (payload.type === JwtType.MCP_ACCESS) {
+      const authResult = await this.mpassMcpTokenService.authenticate(payload);
+      this.sessionActivityService.trackActivity(
+        payload.sessionId,
+        payload.sub,
+        payload.workspaceId,
+      );
+      return authResult;
     }
 
     if (payload.type !== JwtType.ACCESS) {

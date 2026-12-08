@@ -1,0 +1,526 @@
+import { CamelCasePlugin, Kysely } from 'kysely';
+import { PostgresJSDialect } from 'kysely-postgres-js';
+import postgres = require('postgres');
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import * as jwt from 'jsonwebtoken';
+import { InjectionToken } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { JwtService } from '@nestjs/jwt';
+import {
+  FastifyAdapter,
+  NestFastifyApplication,
+} from '@nestjs/platform-fastify';
+import type { DbInterface } from '@docmost/db/types/db.interface';
+import { UserRepo } from '@docmost/db/repos/user/user.repo';
+import { GroupRepo } from '@docmost/db/repos/group/group.repo';
+import { GroupUserRepo } from '@docmost/db/repos/group/group-user.repo';
+import { WorkspaceRepo } from '@docmost/db/repos/workspace/workspace.repo';
+import { UserSessionRepo } from '@docmost/db/repos/session/user-session.repo';
+import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { SpaceRepo } from '@docmost/db/repos/space/space.repo';
+import { PagePermissionRepo } from '@docmost/db/repos/page/page-permission.repo';
+import { EnvironmentService } from '../../../integrations/environment/environment.service';
+import { TokenService } from '../services/token.service';
+import { JwtStrategy } from '../strategies/jwt.strategy';
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { SessionActivityService } from '../../session/session-activity.service';
+import { SessionService } from '../../session/session.service';
+import { SessionController } from '../../session/session.controller';
+import { UserController } from '../../user/user.controller';
+import { UserService } from '../../user/user.service';
+import { UserProfileService } from '../../user/user-profile.service';
+import { SpaceController } from '../../space/space.controller';
+import { SpaceService } from '../../space/services/space.service';
+import { SpaceMemberService } from '../../space/services/space-member.service';
+import SpaceAbilityFactory from '../../casl/abilities/space-ability.factory';
+import WorkspaceAbilityFactory from '../../casl/abilities/workspace-ability.factory';
+import { LinkPreviewController } from '../../../integrations/link-preview/link-preview.controller';
+import { LinkPreviewService } from '../../../integrations/link-preview/link-preview.service';
+import { UserThrottlerGuard } from '../../../integrations/throttle/user-throttler.guard';
+import { MpassAccountService } from './mpass-account.service';
+import { MpassIdTokenVerifier } from './mpass-id-token.verifier';
+import { McpMintConfig, MCP_MINT_SECRET_HEADER } from './mpass-mcp.config';
+import { MpassMcpTokenService } from './mpass-mcp-token.service';
+import {
+  McpMintSecretGuard,
+  MpassMcpTokenController,
+  NOT_LINKED_MESSAGE,
+} from './mpass-mcp-token.controller';
+
+const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
+
+const APP_SECRET = 'a'.repeat(48);
+const MINT_SECRET = 'm'.repeat(40);
+const ISSUER = 'https://mpass-auth-proxy.test';
+const AUDIENCE = 'edge-client-id';
+const KID = 'kid-1';
+const CORPORATE_ID = 'corp-1';
+
+const signingKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const strangerKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwks = {
+  keys: [
+    {
+      ...signingKeys.publicKey.export({ format: 'jwk' }),
+      kid: KID,
+      use: 'sig',
+      alg: 'RS256',
+    },
+  ],
+};
+
+const config: McpMintConfig = {
+  mintSecret: MINT_SECRET,
+  jwksUrl: 'https://mpass-auth-proxy.test/.well-known/jwks.json',
+  issuer: ISSUER,
+  audience: AUDIENCE,
+  userClaim: 'cognito:username',
+  corporateId: CORPORATE_ID,
+  tokenTtlSeconds: 3600,
+};
+
+function idToken(
+  sub: string,
+  overrides: Record<string, unknown> = {},
+  key = signingKeys.privateKey,
+) {
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  return jwt.sign(
+    {
+      sub: randomUUID(),
+      'cognito:username': sub,
+      token_use: 'id',
+      iss: ISSUER,
+      aud: AUDIENCE,
+      iat: nowSeconds,
+      exp: nowSeconds + 600,
+      'custom:is_corporate': 'true',
+      'custom:corporate_id': CORPORATE_ID,
+      ...overrides,
+    },
+    key,
+    { algorithm: 'RS256', keyid: KID },
+  );
+}
+
+(databaseUrl ? describe : describe.skip)(
+  'Docmost MCP token mint in PostgreSQL',
+  () => {
+    let db: Kysely<DbInterface>;
+    let app: NestFastifyApplication;
+    let accountService: MpassAccountService;
+    let tokenService: TokenService;
+    let userSessionRepo: UserSessionRepo;
+    let workspace: any;
+
+    beforeAll(async () => {
+      db = new Kysely<DbInterface>({
+        dialect: new PostgresJSDialect({
+          postgres: postgres(databaseUrl, { max: 5 }),
+        }),
+        plugins: [new CamelCasePlugin()],
+      });
+      const userRepo = new UserRepo(db as any);
+      const workspaceRepo = new WorkspaceRepo(db as any);
+      userSessionRepo = new UserSessionRepo(db as any);
+      const groupUserRepo = new GroupUserRepo(
+        db as any,
+        new GroupRepo(db as any),
+        userRepo,
+      );
+      accountService = new MpassAccountService(
+        db as any,
+        userRepo,
+        groupUserRepo,
+        { log: jest.fn() } as any,
+      );
+      const environmentService = {
+        getAppSecret: () => APP_SECRET,
+        isCloud: () => false,
+        getCookieExpiresIn: () => new Date(Date.now() + 86_400_000),
+      };
+      tokenService = new TokenService(
+        new JwtService({
+          secret: APP_SECRET,
+          signOptions: { issuer: 'Docmost', expiresIn: '90d' },
+        }),
+        environmentService as any,
+      );
+      const verifier = new MpassIdTokenVerifier({
+        ...config,
+        fetchJwks: async () => jwks,
+      });
+      const mcpTokenService = new MpassMcpTokenService(
+        db as any,
+        config,
+        verifier,
+        accountService,
+        userRepo,
+        workspaceRepo,
+        userSessionRepo,
+        tokenService,
+      );
+      const sessionService = new SessionService(
+        tokenService,
+        userSessionRepo,
+        environmentService as any,
+        { get: () => undefined } as any,
+        {
+          disconnectOtherSessions: jest.fn(),
+          disconnectSession: jest.fn(),
+        } as any,
+      );
+
+      const stub = (provide: InjectionToken, useValue: unknown = {}) => ({
+        provide,
+        useValue,
+      });
+      const moduleRef = await Test.createTestingModule({
+        controllers: [
+          MpassMcpTokenController,
+          UserController,
+          SpaceController,
+          LinkPreviewController,
+          SessionController,
+        ],
+        providers: [
+          JwtStrategy,
+          JwtAuthGuard,
+          McpMintSecretGuard,
+          stub(EnvironmentService, environmentService),
+          stub(MpassMcpTokenService, mcpTokenService),
+          stub(UserRepo, userRepo),
+          stub(WorkspaceRepo, workspaceRepo),
+          stub(UserSessionRepo, userSessionRepo),
+          stub(SessionService, sessionService),
+          stub(SessionActivityService, { trackActivity: jest.fn() }),
+          stub(UserService),
+          stub(UserProfileService),
+          stub(SpaceService, {
+            createSpace: jest.fn(async () => ({ id: 'space-1' })),
+          }),
+          stub(SpaceMemberService),
+          stub(SpaceMemberRepo),
+          stub(SpaceAbilityFactory),
+          stub(WorkspaceAbilityFactory, {
+            createForUser: () => ({ cannot: () => false }),
+          }),
+          stub(SpaceRepo),
+          stub(PagePermissionRepo),
+          stub(LinkPreviewService, { getPreview: jest.fn(async () => null) }),
+        ],
+      })
+        .overrideGuard(UserThrottlerGuard)
+        .useValue({ canActivate: () => true })
+        .compile();
+
+      app = moduleRef.createNestApplication<NestFastifyApplication>(
+        new FastifyAdapter(),
+      );
+      app
+        .getHttpAdapter()
+        .getInstance()
+        .addHook('onRequest', async (request) => {
+          (request.raw as any).workspace = workspace;
+          (request.raw as any).workspaceId = workspace?.id;
+        });
+      await app.init();
+      await app.getHttpAdapter().getInstance().ready();
+
+      workspace = await db
+        .insertInto('workspaces')
+        .values({ name: `mcp-test-${randomUUID()}`, defaultRole: 'member' })
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      await db
+        .insertInto('groups')
+        .values({
+          name: 'Everyone',
+          isDefault: true,
+          workspaceId: workspace.id,
+        })
+        .execute();
+    });
+
+    afterAll(async () => {
+      await app?.close();
+      await db?.destroy();
+    });
+
+    const linkedUser = async () => {
+      const sub = randomUUID();
+      const resolution = await accountService.resolveUser(
+        { sub, email: `${sub}@example.com`, preferredUsername: 'jane' },
+        workspace,
+        { linkByEmail: false },
+      );
+      return { sub, user: (resolution as any).user };
+    };
+
+    const mint = (
+      body: Record<string, unknown>,
+      secret: string | null = MINT_SECRET,
+    ) =>
+      app.inject({
+        method: 'POST',
+        url: '/mpass/mcp/token',
+        headers: secret ? { [MCP_MINT_SECRET_HEADER]: secret } : {},
+        payload: body,
+      });
+
+    const mintFor = async (sub: string, scope?: string) => {
+      const response = await mint({ idToken: idToken(sub), scope });
+      expect(response.statusCode).toBe(200);
+      return response.json().access_token as string;
+    };
+
+    const call = (url: string, token: string, payload: unknown = {}) =>
+      app.inject({
+        method: 'POST',
+        url,
+        headers: { authorization: `Bearer ${token}` },
+        payload: payload as any,
+      });
+
+    const countUsers = async () =>
+      Number(
+        (
+          await db
+            .selectFrom('users')
+            .select((eb) => eb.fn.countAll().as('n'))
+            .where('workspaceId', '=', workspace.id)
+            .executeTakeFirstOrThrow()
+        ).n,
+      );
+
+    const activeMcpSessions = (userId: string) =>
+      db
+        .selectFrom('userSessions')
+        .selectAll()
+        .where('userId', '=', userId)
+        .where('revokedAt', 'is', null)
+        .where('deviceName', '=', 'Docmost MCP')
+        .execute();
+
+    it('mints a bearer token for a linked mPass user', async () => {
+      const { sub, user } = await linkedUser();
+
+      const response = await mint({ idToken: idToken(sub) });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toBe('no-store');
+      expect(response.json()).toMatchObject({
+        token_type: 'Bearer',
+        expires_in: 3600,
+        scope: 'read write',
+      });
+      const sessions = await activeMcpSessions(user.id);
+      expect(sessions).toHaveLength(1);
+      expect(sessions[0].metadata).toEqual({ kind: 'mpass-mcp' });
+      const lifetime = sessions[0].expiresAt.getTime() - Date.now();
+      expect(lifetime).toBeGreaterThan(3500_000);
+      expect(lifetime).toBeLessThanOrEqual(3600_000);
+    });
+
+    it.each([
+      ['missing', null],
+      ['wrong', 'x'.repeat(40)],
+    ])(
+      'refuses a %s mint secret before reading the body',
+      async (_, secret) => {
+        const response = await mint({}, secret);
+
+        expect(response.statusCode).toBe(401);
+      },
+    );
+
+    it.each([
+      [
+        'a foreign signature',
+        (sub: string) => idToken(sub, {}, strangerKeys.privateKey),
+      ],
+      [
+        'a wrong issuer',
+        (sub: string) => idToken(sub, { iss: 'https://evil.test' }),
+      ],
+      [
+        'a wrong audience',
+        (sub: string) => idToken(sub, { aud: 'other-client' }),
+      ],
+      [
+        'an expired token',
+        (sub: string) =>
+          idToken(sub, { exp: Math.floor(Date.now() / 1000) - 120 }),
+      ],
+      [
+        'a not-yet-valid token',
+        (sub: string) =>
+          idToken(sub, { nbf: Math.floor(Date.now() / 1000) + 600 }),
+      ],
+      [
+        'an access token',
+        (sub: string) => idToken(sub, { token_use: 'access' }),
+      ],
+      [
+        'a token without the user claim',
+        (sub: string) => idToken(sub, { 'cognito:username': undefined }),
+      ],
+    ])('refuses %s', async (_, build) => {
+      const { sub, user } = await linkedUser();
+
+      const response = await mint({ idToken: build(sub) });
+
+      expect(response.statusCode).toBe(401);
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('refuses an unlinked sub without creating a user', async () => {
+      const before = await countUsers();
+
+      const response = await mint({ idToken: idToken(randomUUID()) });
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe(NOT_LINKED_MESSAGE);
+      expect(await countUsers()).toBe(before);
+    });
+
+    it.each([
+      ['a foreign corporate id', { 'custom:corporate_id': 'corp-2' }],
+      ['an individual account', { 'custom:is_corporate': 'false' }],
+      [
+        'missing corporate claims',
+        { 'custom:is_corporate': undefined, 'custom:corporate_id': undefined },
+      ],
+    ])('refuses %s', async (_, claims) => {
+      const { sub, user } = await linkedUser();
+
+      const response = await mint({ idToken: idToken(sub, claims) });
+
+      expect(response.statusCode).toBe(403);
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('refuses an unknown scope', async () => {
+      const { sub } = await linkedUser();
+
+      const response = await mint({ idToken: idToken(sub), scope: 'admin' });
+
+      expect(response.statusCode).toBe(400);
+    });
+
+    it('lets the token through a read-scoped route', async () => {
+      const { sub, user } = await linkedUser();
+      const token = await mintFor(sub);
+
+      const response = await call('/users/me', token);
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json().user.id).toBe(user.id);
+    });
+
+    it('refuses the token on a route without an OAuth scope', async () => {
+      const { sub } = await linkedUser();
+      const token = await mintFor(sub);
+
+      const response = await call('/sessions', token);
+
+      expect(response.statusCode).toBe(403);
+    });
+
+    it('refuses the token on a session-only route', async () => {
+      const { sub } = await linkedUser();
+      const token = await mintFor(sub);
+
+      const response = await call('/links/preview', token, {
+        url: 'https://example.com',
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe(
+        'This action requires an interactive user session',
+      );
+    });
+
+    it('enforces the write scope', async () => {
+      const { sub } = await linkedUser();
+      const readOnly = await mintFor(sub, 'read');
+
+      const refused = await call('/spaces/create', readOnly, { name: 'x' });
+      const readAllowed = await call('/users/me', readOnly);
+      const readWrite = await mintFor(sub, 'read write');
+      const allowed = await call('/spaces/create', readWrite, { name: 'x' });
+
+      expect(refused.statusCode).toBe(403);
+      expect(refused.json().message).toBe('insufficient_scope');
+      expect(readAllowed.statusCode).toBe(200);
+      expect(allowed.statusCode).toBe(200);
+    });
+
+    it('revokes the previous MCP token on a new mint', async () => {
+      const { sub, user } = await linkedUser();
+      const first = await mintFor(sub);
+      const second = await mintFor(sub);
+
+      expect((await call('/users/me', first)).statusCode).toBe(401);
+      expect((await call('/users/me', second)).statusCode).toBe(200);
+      expect(await activeMcpSessions(user.id)).toHaveLength(1);
+    });
+
+    it('keeps the browser session when a token is minted', async () => {
+      const { sub, user } = await linkedUser();
+      const browser = await userSessionRepo.insertSession({
+        userId: user.id,
+        workspaceId: workspace.id,
+        deviceName: 'Chrome on macOS',
+        expiresAt: new Date(Date.now() + 86_400_000),
+      });
+
+      await mintFor(sub);
+
+      expect(await userSessionRepo.findActiveById(browser.id)).toBeDefined();
+    });
+
+    it('dies with logout everywhere from a browser session', async () => {
+      const { sub, user } = await linkedUser();
+      const mcpToken = await mintFor(sub);
+      const browser = await userSessionRepo.insertSession({
+        userId: user.id,
+        workspaceId: workspace.id,
+        deviceName: 'Chrome on macOS',
+        expiresAt: new Date(Date.now() + 86_400_000),
+      });
+      const browserToken = await tokenService.generateAccessToken(
+        user,
+        browser.id,
+      );
+
+      const revokeAll = await call('/sessions/revoke-all', browserToken);
+
+      expect(revokeAll.statusCode).toBe(200);
+      expect((await call('/users/me', mcpToken)).statusCode).toBe(401);
+    });
+
+    it('stops working once the user is deactivated', async () => {
+      const { sub, user } = await linkedUser();
+      const token = await mintFor(sub);
+
+      await db
+        .updateTable('users')
+        .set({ deactivatedAt: new Date() })
+        .where('id', '=', user.id)
+        .execute();
+
+      expect((await call('/users/me', token)).statusCode).toBe(401);
+      expect((await mint({ idToken: idToken(sub) })).statusCode).toBe(403);
+    });
+
+    it('is not accepted where a browser session token is expected', async () => {
+      const { sub } = await linkedUser();
+      const token = await mintFor(sub);
+
+      await expect(tokenService.verifyJwt(token, 'access')).rejects.toThrow(
+        'Token type does not match',
+      );
+    });
+  },
+);

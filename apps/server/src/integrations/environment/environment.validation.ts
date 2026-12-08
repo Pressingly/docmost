@@ -239,6 +239,38 @@ export class EnvironmentVariables {
   @ValidateIf((obj) => obj.MPASS_LINK_BY_EMAIL !== '')
   @IsIn(['true', 'false'])
   MPASS_LINK_BY_EMAIL: string;
+
+  @IsOptional()
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsString()
+  @MinLength(32, {
+    message: 'DOCMOST_MCP_MINT_SECRET must be at least 32 characters when set',
+  })
+  DOCMOST_MCP_MINT_SECRET: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_tld: false },
+    {
+      message:
+        'DOCMOST_MCP_ID_TOKEN_JWKS_URL must be an http(s) URL when DOCMOST_MCP_MINT_SECRET is set',
+    },
+  )
+  DOCMOST_MCP_ID_TOKEN_JWKS_URL: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsNotEmpty({
+    message:
+      'DOCMOST_MCP_ID_TOKEN_ISSUER is required when DOCMOST_MCP_MINT_SECRET is set',
+  })
+  DOCMOST_MCP_ID_TOKEN_ISSUER: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsNotEmpty({
+    message:
+      'DOCMOST_MCP_ID_TOKEN_AUDIENCE is required when DOCMOST_MCP_MINT_SECRET is set',
+  })
+  DOCMOST_MCP_ID_TOKEN_AUDIENCE: string;
 }
 
 export function validate(config: Record<string, any>) {

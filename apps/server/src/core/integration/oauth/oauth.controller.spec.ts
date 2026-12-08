@@ -24,6 +24,7 @@ import {
   NestFastifyApplication,
 } from '@nestjs/platform-fastify';
 import { JwtStrategy } from '../../auth/strategies/jwt.strategy';
+import { MpassMcpTokenService } from '../../auth/mpass/mpass-mcp-token.service';
 import { OAuthService } from './oauth.service';
 import { IntegrationConnectionService } from '../integration-connection.service';
 import { IntegrationRegistry } from '../registry/integration-registry';
@@ -526,6 +527,7 @@ describe('OAuthController complete without a session', () => {
           WorkspaceRepo,
           UserSessionRepo,
           SessionActivityService,
+          MpassMcpTokenService,
         ].map((provide) => ({ provide, useValue: {} })),
       ],
     }).compile();
