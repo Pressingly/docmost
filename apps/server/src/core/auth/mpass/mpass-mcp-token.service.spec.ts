@@ -198,6 +198,19 @@ describe('MpassMcpTokenService.mint', () => {
     ).toBe(reason);
   });
 
+  it.each([null, ''])(
+    'refuses a missing access token (%p) before any verification',
+    async (accessToken) => {
+      const { service, accountService } = setup();
+      const { idToken } = credentials();
+
+      expect(
+        await refusalOf(service.mint({ idToken, accessToken }, workspace)),
+      ).toBe('missing-access-token');
+      expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+    },
+  );
+
   it('refuses the two tokens swapped between fields', async () => {
     const { service } = setup();
     const { idToken, accessToken } = credentials();

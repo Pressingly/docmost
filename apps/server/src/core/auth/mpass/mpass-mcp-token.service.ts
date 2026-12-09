@@ -41,12 +41,13 @@ export interface McpTokenVerifiers {
 
 export interface McpMintCredentials {
   idToken: string;
-  accessToken: string;
+  accessToken: string | null;
 }
 
 export type McpMintRefusalReason =
   | 'invalid-scope'
   | 'invalid-id-token'
+  | 'missing-access-token'
   | 'invalid-access-token'
   | 'subject-mismatch'
   | 'missing-user-claim'
@@ -231,6 +232,7 @@ export class MpassMcpTokenService {
     verifiers: McpTokenVerifiers,
     credentials: McpMintCredentials,
   ): Promise<{ idClaims: JwtClaims; accessClaims: JwtClaims }> {
+    if (!credentials.accessToken) throw this.refuse('missing-access-token');
     const [idResult, accessResult] = await Promise.allSettled([
       this.verifyToken(
         verifiers.idToken,

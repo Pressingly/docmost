@@ -39,6 +39,7 @@ import { LinkPreviewService } from '../../../integrations/link-preview/link-prev
 import { UserThrottlerGuard } from '../../../integrations/throttle/user-throttler.guard';
 import { MpassAccountService } from './mpass-account.service';
 import { MpassJwtVerifier } from './mpass-jwt.verifier';
+import { MPASS_HEADERS } from './mpass-identity';
 import { McpMintConfig, MCP_MINT_SECRET_HEADER } from './mpass-mcp.config';
 import { MpassMcpTokenService } from './mpass-mcp-token.service';
 import {
@@ -291,14 +292,21 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       return { sub, user: (resolution as any).user };
     };
 
+    const mintHeaders = (secret: string | null, accessToken: unknown) => ({
+      ...(secret ? { [MCP_MINT_SECRET_HEADER]: secret } : {}),
+      ...(typeof accessToken === 'string'
+        ? { [MPASS_HEADERS.accessToken]: accessToken }
+        : {}),
+    });
+
     const mint = (
-      body: Record<string, unknown>,
+      { accessToken, ...body }: Record<string, unknown>,
       secret: string | null = MINT_SECRET,
     ) =>
       app.inject({
         method: 'POST',
         url: '/mpass/mcp/token',
-        headers: secret ? { [MCP_MINT_SECRET_HEADER]: secret } : {},
+        headers: mintHeaders(secret, accessToken),
         payload: body,
       });
 
@@ -415,28 +423,59 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         'an id_token without the user claim',
         { id: { 'cognito:username': undefined } },
       ],
-      [
-        'an access token with a foreign signature',
-        { accessKey: strangerKeys.privateKey },
-      ],
-      ['an access token from the id_token issuer', { access: { iss: ISSUER } }],
-      [
-        'an access token for another client',
-        { access: { client_id: 'other-client' } },
-      ],
-      ['an expired access token', { access: { exp: secondsFromNow(-120) } }],
-      [
-        'an access token that is not token_use access',
-        { access: { token_use: 'id' } },
-      ],
-      ['tokens for different subjects', { access: { sub: randomUUID() } }],
-      ['an access token without a subject', { access: { sub: undefined } }],
-    ])('refuses %s', async (_, overrides) => {
+    ])('refuses %s with 401', async (_, overrides) => {
       const { sub, user } = await linkedUser();
 
       const response = await mint(tokensFor(sub, overrides));
 
       expect(response.statusCode).toBe(401);
+      expect(response.json().message).toBe('invalid_id_token');
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it.each<[string, TokenOverrides, string]>([
+      [
+        'an access token with a foreign signature',
+        { accessKey: strangerKeys.privateKey },
+        'invalid_access_token',
+      ],
+      [
+        'an access token from the id_token issuer',
+        { access: { iss: ISSUER } },
+        'invalid_access_token',
+      ],
+      [
+        'an access token for another client',
+        { access: { client_id: 'other-client' } },
+        'invalid_access_token',
+      ],
+      [
+        'an expired access token',
+        { access: { exp: secondsFromNow(-120) } },
+        'invalid_access_token',
+      ],
+      [
+        'an access token that is not token_use access',
+        { access: { token_use: 'id' } },
+        'invalid_access_token',
+      ],
+      [
+        'tokens for different subjects',
+        { access: { sub: randomUUID() } },
+        'token_subject_mismatch',
+      ],
+      [
+        'an access token without a subject',
+        { access: { sub: undefined } },
+        'token_subject_mismatch',
+      ],
+    ])('refuses %s with 403', async (_, overrides, message) => {
+      const { sub, user } = await linkedUser();
+
+      const response = await mint(tokensFor(sub, overrides));
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe(message);
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
@@ -453,12 +492,29 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
-    it('refuses a missing access token even without DTO validation', async () => {
+    it('refuses a mint without the access token header', async () => {
       const { sub, user } = await linkedUser();
 
       const response = await mint({ idToken: tokensFor(sub).idToken });
 
-      expect(response.statusCode).toBe(401);
+      expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe('missing_access_token');
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('does not read the access token from the body', async () => {
+      const { sub, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(sub);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/mpass/mcp/token',
+        headers: { [MCP_MINT_SECRET_HEADER]: MINT_SECRET },
+        payload: { idToken, accessToken },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe('missing_access_token');
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
