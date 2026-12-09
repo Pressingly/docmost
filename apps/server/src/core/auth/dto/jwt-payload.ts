@@ -80,4 +80,6 @@ export type JwtMcpAccessPayload = {
   sessionId: string;
   scope: string;
   type: JwtType.MCP_ACCESS;
+  // The base jsonwebtoken adds expiresIn to, so exp matches the session row.
+  iat?: number;
 };

@@ -23,6 +23,11 @@ export interface McpMintConfig {
 }
 
 export function parseTokenTtlSeconds(value: string): number {
+  if (/^\s*\d+\s*$/.test(value)) {
+    throw new Error(
+      `DOCMOST_MCP_TOKEN_TTL "${value}" needs a unit, e.g. 1h or 3600s`,
+    );
+  }
   let millis: number | undefined;
   try {
     millis = ms(value as StringValue);
@@ -93,8 +98,11 @@ export function readMcpMintConfig(
   };
 }
 
-export function parseRequestedScopes(scope: string | undefined): McpScope[] {
-  if (scope === undefined) return [...MCP_SCOPES];
+export function parseRequestedScopes(
+  scope: string | null | undefined,
+): McpScope[] {
+  if (scope === undefined) return ['read'];
+  if (typeof scope !== 'string') return [];
   const requested = scope.split(' ').filter(Boolean);
   const unknown = requested.filter(
     (value) => !(MCP_SCOPES as readonly string[]).includes(value),

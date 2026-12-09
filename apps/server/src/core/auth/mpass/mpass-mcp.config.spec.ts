@@ -76,14 +76,15 @@ describe('parseTokenTtlSeconds', () => {
     expect(parseTokenTtlSeconds(value)).toBe(seconds);
   });
 
-  it.each(['0', '-1h', 'soon', '500', '25h'])('refuses %s', (value) => {
+  it.each(['0', '-1h', 'soon', '500', '3600', '25h'])('refuses %s', (value) => {
     expect(() => parseTokenTtlSeconds(value)).toThrow();
   });
 });
 
 describe('parseRequestedScopes', () => {
   it.each([
-    [undefined, ['read', 'write']],
+    [undefined, ['read']],
+    [null, []],
     ['read', ['read']],
     ['write read', ['read', 'write']],
     ['read  write', ['read', 'write']],
@@ -91,6 +92,8 @@ describe('parseRequestedScopes', () => {
     ['admin', []],
     ['read admin', []],
   ])('maps %p to %p', (scope, expected) => {
-    expect(parseRequestedScopes(scope as string | undefined)).toEqual(expected);
+    expect(parseRequestedScopes(scope as string | null | undefined)).toEqual(
+      expected,
+    );
   });
 });

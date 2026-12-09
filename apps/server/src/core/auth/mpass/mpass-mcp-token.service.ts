@@ -16,7 +16,7 @@ import { isUserDisabled } from '../../../common/helpers';
 import { JwtMcpAccessPayload, JwtType } from '../dto/jwt-payload';
 import { TokenService } from '../services/token.service';
 import { MpassAccountService } from './mpass-account.service';
-import { hasCorporateClaims } from './mpass-identity';
+import { hasCorporateClaims, isEmailShaped } from './mpass-identity';
 import {
   JwksUnavailableError,
   JwtClaims,
@@ -88,10 +88,16 @@ function haveSameSubject(idClaims: JwtClaims, accessClaims: JwtClaims) {
   return !!idSubject && idSubject === readStringClaim(accessClaims, 'sub');
 }
 
+// DOCMOST_MCP_USER_CLAIM may be email when the edge keys users on it: an
+// email never reaches the logs, the mPass id does.
+function loggableSubject(sub: string): string {
+  return isEmailShaped(sub) ? '<email>' : sub;
+}
+
 function describeCorporateClaims(sub: string, claims: JwtClaims): string {
   const isCorporate = JSON.stringify(claims['custom:is_corporate'] ?? null);
   const corporateId = JSON.stringify(claims['custom:corporate_id'] ?? null);
-  return `MCP mint access token for sub ${sub}: is_corporate=${isCorporate} corporate_id=${corporateId}`;
+  return `MCP mint access token for sub ${loggableSubject(sub)}: is_corporate=${isCorporate} corporate_id=${corporateId}`;
 }
 
 function nowInSeconds(): number {
@@ -143,6 +149,9 @@ export class MpassMcpTokenService {
     );
     const sub = readStringClaim(idClaims, config.userClaim);
     if (!sub) throw this.refuse('missing-user-claim');
+    if (!readStringClaim(idClaims, 'sub')) {
+      throw this.refuse('invalid-id-token', sub);
+    }
     if (!haveSameSubject(idClaims, accessClaims)) {
       throw this.refuse('subject-mismatch', sub);
     }
@@ -178,10 +187,13 @@ export class MpassMcpTokenService {
       user,
       sessionId,
       scope,
+      issuedAt,
       expiresInSeconds: ttlSeconds,
     });
 
-    this.logger.log(`MCP token minted for user ${user.id} (sub ${sub})`);
+    this.logger.log(
+      `MCP token minted for user ${user.id} (sub ${loggableSubject(sub)})`,
+    );
     return { accessToken, tokenType: 'Bearer', expiresIn: ttlSeconds, scope };
   }
 
@@ -328,7 +340,7 @@ export class MpassMcpTokenService {
   }
 
   private refuse(reason: McpMintRefusalReason, sub?: string) {
-    const who = sub ? ` for sub ${sub}` : '';
+    const who = sub ? ` for sub ${loggableSubject(sub)}` : '';
     this.logger.warn(`MCP token mint refused${who}: ${reason}`);
     return new McpMintRefusedError(reason);
   }

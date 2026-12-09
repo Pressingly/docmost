@@ -127,9 +127,10 @@ export class TokenService {
     user: User;
     sessionId: string;
     scope: string;
+    issuedAt: number;
     expiresInSeconds: number;
   }): Promise<string> {
-    const { user, sessionId, scope, expiresInSeconds } = opts;
+    const { user, sessionId, scope, issuedAt, expiresInSeconds } = opts;
     if (isUserDisabled(user)) {
       throw new ForbiddenException();
     }
@@ -140,6 +141,7 @@ export class TokenService {
       sessionId,
       scope,
       type: JwtType.MCP_ACCESS,
+      iat: issuedAt,
     };
     return this.jwtService.sign(payload, { expiresIn: expiresInSeconds });
   }

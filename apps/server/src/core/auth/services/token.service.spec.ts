@@ -42,3 +42,23 @@ describe('TokenService.generateApiToken', () => {
     ).rejects.toThrow();
   });
 });
+
+describe('TokenService.generateMcpAccessToken', () => {
+  it('counts the lifetime from the given issue time, not the signing time', async () => {
+    const { service, jwtService } = createService();
+    const issuedAt = Math.floor(Date.now() / 1000) - 5;
+
+    const token = await service.generateMcpAccessToken({
+      user: { ...USER, workspaceId: 'ws_1' },
+      sessionId: 'session_1',
+      scope: 'read',
+      issuedAt,
+      expiresInSeconds: 60,
+    });
+
+    const { type, iat, exp } = jwtService.decode(token);
+    expect(type).toBe(JwtType.MCP_ACCESS);
+    expect(iat).toBe(issuedAt);
+    expect(exp).toBe(issuedAt + 60);
+  });
+});

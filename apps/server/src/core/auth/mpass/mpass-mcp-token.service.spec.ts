@@ -126,7 +126,7 @@ describe('MpassMcpTokenService.mint', () => {
 
     expect(minted).toMatchObject({
       accessToken: 'minted-token',
-      scope: 'read write',
+      scope: 'read',
     });
     expect(accountService.findLinkedUserId).toHaveBeenCalledWith(
       MEMBER_ID,
@@ -175,7 +175,7 @@ describe('MpassMcpTokenService.mint', () => {
     expect(tokenService.generateMcpAccessToken).not.toHaveBeenCalled();
   });
 
-  it('refuses tokens that both lack a subject', async () => {
+  it('refuses an id_token without a subject as invalid', async () => {
     const { service } = setup();
     const tokens = credentials({
       id: { sub: undefined },
@@ -183,7 +183,20 @@ describe('MpassMcpTokenService.mint', () => {
     });
 
     expect(await refusalOf(service.mint(tokens, workspace))).toBe(
-      'subject-mismatch',
+      'invalid-id-token',
+    );
+  });
+
+  it('signs the token from the same instant its lifetime is bounded from', async () => {
+    const { service, tokenService } = setup();
+
+    const minted = await service.mint(credentials(), workspace, 'read');
+
+    expect(tokenService.generateMcpAccessToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        issuedAt: expect.any(Number),
+        expiresInSeconds: minted.expiresIn,
+      }),
     );
   });
 
