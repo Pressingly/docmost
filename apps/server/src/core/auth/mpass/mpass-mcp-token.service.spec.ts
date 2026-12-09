@@ -199,7 +199,7 @@ describe('MpassMcpTokenService.mint', () => {
   });
 
   it.each([null, ''])(
-    'refuses a missing access token (%p) before any verification',
+    'refuses a missing access token (%p) before looking up the user',
     async (accessToken) => {
       const { service, accountService } = setup();
       const { idToken } = credentials();

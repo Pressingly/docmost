@@ -527,6 +527,7 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       });
 
       expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe('invalid_access_token');
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
