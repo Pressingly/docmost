@@ -211,6 +211,15 @@ describe('MpassMcpTokenService.mint', () => {
     },
   );
 
+  it('reports an invalid id_token before a missing access token', async () => {
+    const { service } = setup();
+    const { idToken } = credentials({ id: { exp: nowSeconds() - 120 } });
+
+    expect(
+      await refusalOf(service.mint({ idToken, accessToken: null }, workspace)),
+    ).toBe('invalid-id-token');
+  });
+
   it('refuses the two tokens swapped between fields', async () => {
     const { service } = setup();
     const { idToken, accessToken } = credentials();

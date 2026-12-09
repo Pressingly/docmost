@@ -232,7 +232,14 @@ export class MpassMcpTokenService {
     verifiers: McpTokenVerifiers,
     credentials: McpMintCredentials,
   ): Promise<{ idClaims: JwtClaims; accessClaims: JwtClaims }> {
-    if (!credentials.accessToken) throw this.refuse('missing-access-token');
+    if (!credentials.accessToken) {
+      await this.verifyToken(
+        verifiers.idToken,
+        credentials.idToken,
+        'invalid-id-token',
+      );
+      throw this.refuse('missing-access-token');
+    }
     const [idResult, accessResult] = await Promise.allSettled([
       this.verifyToken(
         verifiers.idToken,

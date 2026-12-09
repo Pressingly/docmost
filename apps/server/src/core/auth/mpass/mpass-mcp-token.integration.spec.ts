@@ -502,6 +502,45 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
+    it('refuses a blank access token header', async () => {
+      const { sub, user } = await linkedUser();
+
+      const response = await mint({ ...tokensFor(sub), accessToken: '   ' });
+
+      expect(response.statusCode).toBe(403);
+      expect(response.json().message).toBe('missing_access_token');
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('refuses an access token header sent twice', async () => {
+      const { sub, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(sub);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/mpass/mcp/token',
+        headers: {
+          [MCP_MINT_SECRET_HEADER]: MINT_SECRET,
+          [MPASS_HEADERS.accessToken]: [accessToken, accessToken],
+        },
+        payload: { idToken },
+      });
+
+      expect(response.statusCode).toBe(403);
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('answers 401 for a bad id_token even without the access token header', async () => {
+      const { sub, user } = await linkedUser();
+      const { idToken } = tokensFor(sub, { idKey: strangerKeys.privateKey });
+
+      const response = await mint({ idToken });
+
+      expect(response.statusCode).toBe(401);
+      expect(response.json().message).toBe('invalid_id_token');
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
     it('does not read the access token from the body', async () => {
       const { sub, user } = await linkedUser();
       const { idToken, accessToken } = tokensFor(sub);
