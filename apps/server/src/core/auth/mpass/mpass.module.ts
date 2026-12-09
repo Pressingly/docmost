@@ -4,10 +4,11 @@ import { TokenModule } from '../token.module';
 import { MpassAccountService } from './mpass-account.service';
 import { MpassSessionService } from './mpass-session.service';
 import { McpMintConfig, readMcpMintConfig } from './mpass-mcp.config';
-import { MpassIdTokenVerifier } from './mpass-id-token.verifier';
+import { MpassJwtVerifier } from './mpass-jwt.verifier';
 import {
-  MCP_ID_TOKEN_VERIFIER,
   MCP_MINT_CONFIG,
+  MCP_TOKEN_VERIFIERS,
+  McpTokenVerifiers,
   MpassMcpTokenService,
 } from './mpass-mcp-token.service';
 import {
@@ -15,11 +16,35 @@ import {
   MpassMcpTokenController,
 } from './mpass-mcp-token.controller';
 
-const jwksLogger = new Logger('MpassIdTokenVerifier');
+const jwksLogger = new Logger('MpassJwtVerifier');
 
-function onJwksError(error: unknown) {
-  const reason = error instanceof Error ? error.message : String(error);
-  jwksLogger.warn(`id_token JWKS refresh failed: ${reason}`);
+function jwksErrorLogger(tokenUse: string) {
+  return (error: unknown) => {
+    const reason = error instanceof Error ? error.message : String(error);
+    jwksLogger.warn(`${tokenUse} token JWKS refresh failed: ${reason}`);
+  };
+}
+
+function buildVerifiers(
+  config: McpMintConfig | null,
+): McpTokenVerifiers | null {
+  if (!config) return null;
+  return {
+    idToken: new MpassJwtVerifier({
+      tokenUse: 'id',
+      jwksUrl: config.jwksUrl,
+      issuer: config.issuer,
+      clientId: config.audience,
+      onJwksError: jwksErrorLogger('id'),
+    }),
+    accessToken: new MpassJwtVerifier({
+      tokenUse: 'access',
+      jwksUrl: config.accessTokenJwksUrl,
+      issuer: config.accessTokenIssuer,
+      clientId: config.audience,
+      onJwksError: jwksErrorLogger('access'),
+    }),
+  };
 }
 
 @Module({
@@ -36,9 +61,8 @@ function onJwksError(error: unknown) {
       inject: [EnvironmentService],
     },
     {
-      provide: MCP_ID_TOKEN_VERIFIER,
-      useFactory: (config: McpMintConfig | null) =>
-        config ? new MpassIdTokenVerifier({ ...config, onJwksError }) : null,
+      provide: MCP_TOKEN_VERIFIERS,
+      useFactory: buildVerifiers,
       inject: [MCP_MINT_CONFIG],
     },
   ],

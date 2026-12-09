@@ -136,7 +136,9 @@ export class EnvironmentVariables {
   TURBOPUFFER_REGION: string;
 
   @IsOptional()
-  @ValidateIf((obj) => obj.TURBOPUFFER_BASE_URL != '' && obj.TURBOPUFFER_BASE_URL != null)
+  @ValidateIf(
+    (obj) => obj.TURBOPUFFER_BASE_URL != '' && obj.TURBOPUFFER_BASE_URL != null,
+  )
   @IsUrl({ protocols: ['http', 'https'], require_tld: false })
   TURBOPUFFER_BASE_URL: string;
 
@@ -271,6 +273,23 @@ export class EnvironmentVariables {
       'DOCMOST_MCP_ID_TOKEN_AUDIENCE is required when DOCMOST_MCP_MINT_SECRET is set',
   })
   DOCMOST_MCP_ID_TOKEN_AUDIENCE: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_tld: false },
+    {
+      message:
+        'DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL must be an http(s) URL when DOCMOST_MCP_MINT_SECRET is set',
+    },
+  )
+  DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsNotEmpty({
+    message:
+      'DOCMOST_MCP_ACCESS_TOKEN_ISSUER is required when DOCMOST_MCP_MINT_SECRET is set',
+  })
+  DOCMOST_MCP_ACCESS_TOKEN_ISSUER: string;
 }
 
 export function validate(config: Record<string, any>) {

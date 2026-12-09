@@ -38,7 +38,7 @@ import { LinkPreviewController } from '../../../integrations/link-preview/link-p
 import { LinkPreviewService } from '../../../integrations/link-preview/link-preview.service';
 import { UserThrottlerGuard } from '../../../integrations/throttle/user-throttler.guard';
 import { MpassAccountService } from './mpass-account.service';
-import { MpassIdTokenVerifier } from './mpass-id-token.verifier';
+import { MpassJwtVerifier } from './mpass-jwt.verifier';
 import { McpMintConfig, MCP_MINT_SECRET_HEADER } from './mpass-mcp.config';
 import { MpassMcpTokenService } from './mpass-mcp-token.service';
 import {
@@ -52,55 +52,77 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
 const APP_SECRET = 'a'.repeat(48);
 const MINT_SECRET = 'm'.repeat(40);
 const ISSUER = 'https://mpass-auth-proxy.test';
+const IDP_ISSUER = 'https://cognito-idp.test/pool-1';
 const AUDIENCE = 'edge-client-id';
 const KID = 'kid-1';
+const IDP_KID = 'idp-kid-1';
 const CORPORATE_ID = 'corp-1';
 
 const signingKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
+const idpKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const strangerKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const jwks = {
+const jwksOf = (publicKey: typeof signingKeys.publicKey, kid: string) => ({
   keys: [
-    {
-      ...signingKeys.publicKey.export({ format: 'jwk' }),
-      kid: KID,
-      use: 'sig',
-      alg: 'RS256',
-    },
+    { ...publicKey.export({ format: 'jwk' }), kid, use: 'sig', alg: 'RS256' },
   ],
-};
+});
+const proxyJwks = jwksOf(signingKeys.publicKey, KID);
+const idpJwks = jwksOf(idpKeys.publicKey, IDP_KID);
 
 const config: McpMintConfig = {
   mintSecret: MINT_SECRET,
   jwksUrl: 'https://mpass-auth-proxy.test/.well-known/jwks.json',
   issuer: ISSUER,
   audience: AUDIENCE,
+  accessTokenJwksUrl: 'https://cognito-idp.test/pool-1/.well-known/jwks.json',
+  accessTokenIssuer: IDP_ISSUER,
   userClaim: 'cognito:username',
   corporateId: CORPORATE_ID,
   tokenTtlSeconds: 3600,
 };
 
-function idToken(
-  sub: string,
-  overrides: Record<string, unknown> = {},
-  key = signingKeys.privateKey,
-) {
+type Claims = Record<string, unknown>;
+
+interface TokenOverrides {
+  id?: Claims;
+  access?: Claims;
+  idKey?: typeof signingKeys.privateKey;
+  accessKey?: typeof idpKeys.privateKey;
+}
+
+function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  return jwt.sign(
+  const subject = randomUUID();
+  const lifetime = { iat: nowSeconds, exp: nowSeconds + 7200 };
+  const idToken = jwt.sign(
     {
-      sub: randomUUID(),
-      'cognito:username': sub,
+      sub: subject,
+      'cognito:username': memberId,
       token_use: 'id',
       iss: ISSUER,
       aud: AUDIENCE,
-      iat: nowSeconds,
-      exp: nowSeconds + 7200,
-      'custom:is_corporate': 'true',
-      'custom:corporate_id': CORPORATE_ID,
-      ...overrides,
+      ...lifetime,
+      ...overrides.id,
     },
-    key,
+    overrides.idKey ?? signingKeys.privateKey,
     { algorithm: 'RS256', keyid: KID },
   );
+  const accessToken = jwt.sign(
+    {
+      sub: subject,
+      username: memberId,
+      client_id: AUDIENCE,
+      token_use: 'access',
+      iss: IDP_ISSUER,
+      ...lifetime,
+      'custom:is_corporate': 'true',
+      'custom:corporate_id': CORPORATE_ID,
+      ...overrides.access,
+    },
+    overrides.accessKey ?? idpKeys.privateKey,
+    { algorithm: 'RS256', keyid: IDP_KID },
+  );
+  return { idToken, accessToken };
 }
 
 (databaseUrl ? describe : describe.skip)(
@@ -146,14 +168,26 @@ function idToken(
         }),
         environmentService as any,
       );
-      const verifier = new MpassIdTokenVerifier({
-        ...config,
-        fetchJwks: async () => jwks,
-      });
+      const verifiers = {
+        idToken: new MpassJwtVerifier({
+          tokenUse: 'id',
+          jwksUrl: config.jwksUrl,
+          issuer: config.issuer,
+          clientId: config.audience,
+          fetchJwks: async () => proxyJwks,
+        }),
+        accessToken: new MpassJwtVerifier({
+          tokenUse: 'access',
+          jwksUrl: config.accessTokenJwksUrl,
+          issuer: config.accessTokenIssuer,
+          clientId: config.audience,
+          fetchJwks: async () => idpJwks,
+        }),
+      };
       const mcpTokenService = new MpassMcpTokenService(
         db as any,
         config,
-        verifier,
+        verifiers,
         accountService,
         userRepo,
         workspaceRepo,
@@ -269,7 +303,7 @@ function idToken(
       });
 
     const mintFor = async (sub: string, scope?: string) => {
-      const response = await mint({ idToken: idToken(sub), scope });
+      const response = await mint({ ...tokensFor(sub), scope });
       expect(response.statusCode).toBe(200);
       return response.json().access_token as string;
     };
@@ -305,7 +339,7 @@ function idToken(
     it('mints a bearer token for a linked mPass user', async () => {
       const { sub, user } = await linkedUser();
 
-      const response = await mint({ idToken: idToken(sub) });
+      const response = await mint(tokensFor(sub));
 
       expect(response.statusCode).toBe(200);
       expect(response.headers['cache-control']).toBe('no-store');
@@ -322,25 +356,28 @@ function idToken(
       expect(lifetime).toBeLessThanOrEqual(3600_000);
     });
 
-    it('never outlives the id_token it was minted from', async () => {
-      const { sub, user } = await linkedUser();
-      const exp = Math.floor(Date.now() / 1000) + 120;
+    it.each(['id', 'access'] as const)(
+      'never outlives the %s token it was minted from',
+      async (kind) => {
+        const { sub, user } = await linkedUser();
+        const exp = Math.floor(Date.now() / 1000) + 120;
 
-      const response = await mint({ idToken: idToken(sub, { exp }) });
+        const response = await mint(tokensFor(sub, { [kind]: { exp } }));
 
-      expect(response.statusCode).toBe(200);
-      expect(response.json().expires_in).toBeLessThanOrEqual(120);
-      const [session] = await activeMcpSessions(user.id);
-      expect(session.expiresAt.getTime()).toBeLessThanOrEqual(exp * 1000);
-      const claims = jwt.decode(response.json().access_token) as any;
-      expect(claims.exp).toBeLessThanOrEqual(exp);
-    });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().expires_in).toBeLessThanOrEqual(120);
+        const [session] = await activeMcpSessions(user.id);
+        expect(session.expiresAt.getTime()).toBeLessThanOrEqual(exp * 1000);
+        const claims = jwt.decode(response.json().access_token) as any;
+        expect(claims.exp).toBeLessThanOrEqual(exp);
+      },
+    );
 
     it('leaves one active MCP session after concurrent mints', async () => {
       const { sub, user } = await linkedUser();
 
       const responses = await Promise.all(
-        Array.from({ length: 5 }, () => mint({ idToken: idToken(sub) })),
+        Array.from({ length: 5 }, () => mint(tokensFor(sub))),
       );
 
       expect(responses.map((r) => r.statusCode)).toEqual([
@@ -361,41 +398,65 @@ function idToken(
       },
     );
 
-    it.each([
+    const secondsFromNow = (seconds: number) =>
+      Math.floor(Date.now() / 1000) + seconds;
+
+    it.each<[string, TokenOverrides]>([
       [
-        'a foreign signature',
-        (sub: string) => idToken(sub, {}, strangerKeys.privateKey),
+        'an id_token with a foreign signature',
+        { idKey: strangerKeys.privateKey },
+      ],
+      ['an id_token with a wrong issuer', { id: { iss: 'https://evil.test' } }],
+      ['an id_token with a wrong audience', { id: { aud: 'other-client' } }],
+      ['an expired id_token', { id: { exp: secondsFromNow(-120) } }],
+      ['a not-yet-valid id_token', { id: { nbf: secondsFromNow(600) } }],
+      ['an id_token that is not token_use id', { id: { token_use: 'access' } }],
+      [
+        'an id_token without the user claim',
+        { id: { 'cognito:username': undefined } },
       ],
       [
-        'a wrong issuer',
-        (sub: string) => idToken(sub, { iss: 'https://evil.test' }),
+        'an access token with a foreign signature',
+        { accessKey: strangerKeys.privateKey },
       ],
+      ['an access token from the id_token issuer', { access: { iss: ISSUER } }],
       [
-        'a wrong audience',
-        (sub: string) => idToken(sub, { aud: 'other-client' }),
+        'an access token for another client',
+        { access: { client_id: 'other-client' } },
       ],
+      ['an expired access token', { access: { exp: secondsFromNow(-120) } }],
       [
-        'an expired token',
-        (sub: string) =>
-          idToken(sub, { exp: Math.floor(Date.now() / 1000) - 120 }),
+        'an access token that is not token_use access',
+        { access: { token_use: 'id' } },
       ],
-      [
-        'a not-yet-valid token',
-        (sub: string) =>
-          idToken(sub, { nbf: Math.floor(Date.now() / 1000) + 600 }),
-      ],
-      [
-        'an access token',
-        (sub: string) => idToken(sub, { token_use: 'access' }),
-      ],
-      [
-        'a token without the user claim',
-        (sub: string) => idToken(sub, { 'cognito:username': undefined }),
-      ],
-    ])('refuses %s', async (_, build) => {
+      ['tokens for different subjects', { access: { sub: randomUUID() } }],
+      ['an access token without a subject', { access: { sub: undefined } }],
+    ])('refuses %s', async (_, overrides) => {
       const { sub, user } = await linkedUser();
 
-      const response = await mint({ idToken: build(sub) });
+      const response = await mint(tokensFor(sub, overrides));
+
+      expect(response.statusCode).toBe(401);
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('refuses the two tokens swapped between fields', async () => {
+      const { sub, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(sub);
+
+      const response = await mint({
+        idToken: accessToken,
+        accessToken: idToken,
+      });
+
+      expect(response.statusCode).toBe(401);
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('refuses a missing access token even without DTO validation', async () => {
+      const { sub, user } = await linkedUser();
+
+      const response = await mint({ idToken: tokensFor(sub).idToken });
 
       expect(response.statusCode).toBe(401);
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
@@ -404,7 +465,7 @@ function idToken(
     it('refuses an unlinked sub without creating a user', async () => {
       const before = await countUsers();
 
-      const response = await mint({ idToken: idToken(randomUUID()) });
+      const response = await mint(tokensFor(randomUUID()));
 
       expect(response.statusCode).toBe(403);
       expect(response.json().message).toBe(NOT_LINKED_MESSAGE);
@@ -414,14 +475,32 @@ function idToken(
     it.each([
       ['a foreign corporate id', { 'custom:corporate_id': 'corp-2' }],
       ['an individual account', { 'custom:is_corporate': 'false' }],
+      ['a missing corporate id', { 'custom:corporate_id': undefined }],
       [
         'missing corporate claims',
         { 'custom:is_corporate': undefined, 'custom:corporate_id': undefined },
       ],
-    ])('refuses %s', async (_, claims) => {
+    ])('refuses an access token with %s', async (_, claims) => {
       const { sub, user } = await linkedUser();
 
-      const response = await mint({ idToken: idToken(sub, claims) });
+      const response = await mint(tokensFor(sub, { access: claims }));
+
+      expect(response.statusCode).toBe(403);
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('ignores corporate claims on the id_token', async () => {
+      const { sub, user } = await linkedUser();
+      const corporateIdToken = {
+        'custom:is_corporate': 'true',
+        'custom:corporate_id': CORPORATE_ID,
+      };
+      const response = await mint(
+        tokensFor(sub, {
+          id: corporateIdToken,
+          access: { 'custom:corporate_id': 'corp-2' },
+        }),
+      );
 
       expect(response.statusCode).toBe(403);
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
@@ -430,7 +509,7 @@ function idToken(
     it('refuses an unknown scope', async () => {
       const { sub } = await linkedUser();
 
-      const response = await mint({ idToken: idToken(sub), scope: 'admin' });
+      const response = await mint({ ...tokensFor(sub), scope: 'admin' });
 
       expect(response.statusCode).toBe(400);
     });
@@ -538,7 +617,7 @@ function idToken(
         .execute();
 
       expect((await call('/users/me', token)).statusCode).toBe(401);
-      expect((await mint({ idToken: idToken(sub) })).statusCode).toBe(403);
+      expect((await mint(tokensFor(sub))).statusCode).toBe(403);
     });
 
     it('is not accepted where a browser session token is expected', async () => {

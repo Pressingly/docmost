@@ -63,11 +63,15 @@ function toHttpError(reason: McpMintRefusalReason) {
     case 'invalid-id-token':
     case 'missing-user-claim':
       return new UnauthorizedException('invalid_id_token');
+    case 'invalid-access-token':
+      return new UnauthorizedException('invalid_access_token');
+    case 'subject-mismatch':
+      return new UnauthorizedException('token_subject_mismatch');
     case 'not-linked':
       return new ForbiddenException(NOT_LINKED_MESSAGE);
     case 'verifier-unavailable':
       return new ServiceUnavailableException(
-        'The id_token signing keys are unavailable, retry shortly.',
+        'The mPass signing keys are unavailable, retry shortly.',
       );
     case 'corporate-tenant-mismatch':
     case 'inactive':
@@ -92,7 +96,7 @@ export class MpassMcpTokenController {
 
     try {
       const minted = await this.tokenService.mint(
-        dto.idToken,
+        { idToken: dto.idToken, accessToken: dto.accessToken },
         workspace,
         dto.scope,
       );

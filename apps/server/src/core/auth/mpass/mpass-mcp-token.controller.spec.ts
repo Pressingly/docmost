@@ -52,10 +52,13 @@ describe('McpMintSecretGuard', () => {
 
 describe('MpassMcpTokenController', () => {
   const request = { raw: { workspace: { id: 'ws-1' } } } as any;
+  const credentials = { idToken: 'id-token', accessToken: 'access-token' };
 
   it.each([
     ['invalid-scope', BadRequestException],
     ['invalid-id-token', UnauthorizedException],
+    ['invalid-access-token', UnauthorizedException],
+    ['subject-mismatch', UnauthorizedException],
     ['missing-user-claim', UnauthorizedException],
     ['not-linked', ForbiddenException],
     ['corporate-tenant-mismatch', ForbiddenException],
@@ -68,16 +71,34 @@ describe('MpassMcpTokenController', () => {
       }),
     } as any);
 
-    await expect(
-      controller.mint({ idToken: 'token' }, request),
-    ).rejects.toBeInstanceOf(httpError);
+    await expect(controller.mint(credentials, request)).rejects.toBeInstanceOf(
+      httpError,
+    );
+  });
+
+  it('passes both tokens to the mint', async () => {
+    const mint = jest.fn(async () => ({
+      accessToken: 'minted',
+      tokenType: 'Bearer',
+      expiresIn: 60,
+      scope: 'read',
+    }));
+    const controller = new MpassMcpTokenController({ mint } as any);
+
+    await controller.mint({ ...credentials, scope: 'read' }, request);
+
+    expect(mint).toHaveBeenCalledWith(
+      credentials,
+      request.raw.workspace,
+      'read',
+    );
   });
 
   it('answers 404 when no workspace is set up', async () => {
     const controller = new MpassMcpTokenController({ mint: jest.fn() } as any);
 
     await expect(
-      controller.mint({ idToken: 'token' }, { raw: {} } as any),
+      controller.mint(credentials, { raw: {} } as any),
     ).rejects.toBeInstanceOf(NotFoundException);
   });
 });

@@ -2,9 +2,10 @@ import { generateKeyPairSync, KeyObject } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
 import {
   JwksUnavailableError,
-  MpassIdTokenVerifier,
+  MpassJwtVerifier,
+  MpassTokenUse,
   parseJwks,
-} from './mpass-id-token.verifier';
+} from './mpass-jwt.verifier';
 
 const ISSUER = 'https://mpass-auth-proxy.test';
 const AUDIENCE = 'edge-client-id';
@@ -41,8 +42,26 @@ function sign(
   );
 }
 
+function signAccess(overrides: Record<string, unknown> = {}) {
+  return jwt.sign(
+    {
+      sub: 'subject-1',
+      username: 'member-1',
+      client_id: AUDIENCE,
+      token_use: 'access',
+      iss: ISSUER,
+      iat: NOW_S,
+      exp: NOW_S + 600,
+      ...overrides,
+    },
+    keyA.privateKey,
+    { algorithm: 'RS256', keyid: 'a' },
+  );
+}
+
 function setup(
   documents: unknown[] = [{ keys: [jwkFor(keyA.publicKey, 'a')] }],
+  tokenUse: MpassTokenUse = 'id',
 ) {
   let clock = NOW_MS;
   const fetchJwks = jest.fn(async () => {
@@ -50,10 +69,11 @@ function setup(
     if (next instanceof Error) throw next;
     return next;
   });
-  const verifier = new MpassIdTokenVerifier({
+  const verifier = new MpassJwtVerifier({
+    tokenUse,
     jwksUrl: 'https://mpass-auth-proxy.test/.well-known/jwks.json',
     issuer: ISSUER,
-    audience: AUDIENCE,
+    clientId: AUDIENCE,
     fetchJwks,
     now: () => clock,
   });
@@ -66,7 +86,7 @@ function setup(
 const rejectsWith = (promise: Promise<unknown>, reason: string) =>
   expect(promise).rejects.toMatchObject({ reason });
 
-describe('MpassIdTokenVerifier', () => {
+describe('MpassJwtVerifier for id tokens', () => {
   it('returns the claims of a valid id_token', async () => {
     const { verifier } = setup();
 
@@ -108,7 +128,7 @@ describe('MpassIdTokenVerifier', () => {
     ['wrong-audience', { aud: 'other-client' }],
     ['expired', { exp: NOW_S - 60 }],
     ['not-yet-valid', { nbf: NOW_S + 120 }],
-    ['not-an-id-token', { token_use: 'access' }],
+    ['wrong-token-use', { token_use: 'access' }],
   ])('refuses a token that is %s', async (reason, overrides) => {
     const { verifier } = setup();
 
@@ -174,10 +194,11 @@ describe('MpassIdTokenVerifier', () => {
 
   it('reports an unreachable key set and logs the cause', async () => {
     const onJwksError = jest.fn();
-    const verifier = new MpassIdTokenVerifier({
+    const verifier = new MpassJwtVerifier({
+      tokenUse: 'id',
       jwksUrl: 'https://mpass-auth-proxy.test/.well-known/jwks.json',
       issuer: ISSUER,
-      audience: AUDIENCE,
+      clientId: AUDIENCE,
       fetchJwks: async () => {
         throw new Error('connection refused');
       },
@@ -204,23 +225,64 @@ describe('MpassIdTokenVerifier', () => {
     ).resolves.toBeDefined();
   });
 
-  it('refuses to start without an issuer or audience', () => {
+  it('refuses to start without an issuer or client id', () => {
     expect(
       () =>
-        new MpassIdTokenVerifier({
+        new MpassJwtVerifier({
+          tokenUse: 'id',
           jwksUrl: 'https://x',
           issuer: '',
-          audience: 'a',
+          clientId: 'a',
         }),
     ).toThrow();
     expect(
       () =>
-        new MpassIdTokenVerifier({
+        new MpassJwtVerifier({
+          tokenUse: 'access',
           jwksUrl: 'https://x',
           issuer: 'i',
-          audience: '',
+          clientId: '',
         }),
     ).toThrow();
+  });
+});
+
+describe('MpassJwtVerifier for access tokens', () => {
+  const accessSetup = () => setup(undefined, 'access');
+
+  it('returns the claims of a valid access token without an aud', async () => {
+    const { verifier } = accessSetup();
+
+    await expect(verifier.verify(signAccess())).resolves.toMatchObject({
+      sub: 'subject-1',
+      client_id: AUDIENCE,
+    });
+  });
+
+  it.each([
+    ['wrong-token-use', { token_use: 'id' }],
+    ['wrong-client', { client_id: 'other-client' }],
+    ['wrong-client', { client_id: undefined, aud: AUDIENCE }],
+    ['wrong-issuer', { iss: 'https://cognito.test' }],
+    ['expired', { exp: NOW_S - 60 }],
+  ])('refuses an access token with %s', async (reason, overrides) => {
+    const { verifier } = accessSetup();
+
+    await rejectsWith(verifier.verify(signAccess(overrides)), reason);
+  });
+
+  it('refuses an id_token handed in as the access token', async () => {
+    const { verifier } = accessSetup();
+
+    await rejectsWith(verifier.verify(sign()), 'wrong-token-use');
+  });
+
+  it('names the token kind in the rejection', async () => {
+    const { verifier } = accessSetup();
+
+    await expect(
+      verifier.verify(signAccess({ exp: NOW_S - 60 })),
+    ).rejects.toMatchObject({ tokenUse: 'access', reason: 'expired' });
   });
 });
 

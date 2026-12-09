@@ -264,6 +264,14 @@ export class EnvironmentService {
     return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_AUDIENCE', '').trim();
   }
 
+  getDocmostMcpAccessTokenJwksUrl(): string {
+    return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL', '').trim();
+  }
+
+  getDocmostMcpAccessTokenIssuer(): string {
+    return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_ISSUER', '').trim();
+  }
+
   getDocmostMcpUserClaim(): string {
     return (
       this.getConfigValue('DOCMOST_MCP_USER_CLAIM', '').trim() ||

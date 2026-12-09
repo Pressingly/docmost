@@ -1,14 +1,17 @@
 import { createPublicKey, KeyObject } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
 
-export type IdTokenClaims = Record<string, unknown>;
+export type JwtClaims = Record<string, unknown>;
 
 export type FetchJwks = (url: string) => Promise<unknown>;
 
-export interface IdTokenVerifierOptions {
+export type MpassTokenUse = 'id' | 'access';
+
+export interface JwtVerifierOptions {
+  tokenUse: MpassTokenUse;
   jwksUrl: string;
   issuer: string;
-  audience: string;
+  clientId: string;
   fetchJwks?: FetchJwks;
   now?: () => number;
   onJwksError?: (error: unknown) => void;
@@ -16,15 +19,18 @@ export interface IdTokenVerifierOptions {
   minRefetchIntervalMs?: number;
 }
 
-export class IdTokenRejectedError extends Error {
-  constructor(readonly reason: string) {
-    super(`id_token rejected: ${reason}`);
+export class TokenRejectedError extends Error {
+  constructor(
+    readonly reason: string,
+    readonly tokenUse: MpassTokenUse,
+  ) {
+    super(`${tokenUse} token rejected: ${reason}`);
   }
 }
 
 export class JwksUnavailableError extends Error {
   constructor() {
-    super('id_token signing keys are unavailable');
+    super('mPass token signing keys are unavailable');
   }
 }
 
@@ -65,15 +71,15 @@ export function parseJwks(document: unknown): Map<string, KeyObject> {
   return new Map(entries as [string, KeyObject][]);
 }
 
-function readKid(token: string): string {
+type Reject = (reason: string) => TokenRejectedError;
+
+function readKid(token: string, reject: Reject): string {
   const decoded = jwt.decode(token, { complete: true });
   const header = decoded?.header;
-  if (!header) throw new IdTokenRejectedError('malformed');
-  if (header.alg !== SIGNING_ALGORITHM) {
-    throw new IdTokenRejectedError('unexpected-algorithm');
-  }
+  if (!header) throw reject('malformed');
+  if (header.alg !== SIGNING_ALGORITHM) throw reject('unexpected-algorithm');
   if (typeof header.kid !== 'string' || !header.kid) {
-    throw new IdTokenRejectedError('missing-kid');
+    throw reject('missing-kid');
   }
   return header.kid;
 }
@@ -87,7 +93,23 @@ function rejectionReason(error: unknown): string {
   return 'invalid-signature';
 }
 
-export class MpassIdTokenVerifier {
+// Cognito access tokens carry no aud: the client is named by client_id instead.
+function audienceCheck(
+  tokenUse: MpassTokenUse,
+  clientId: string,
+): { audience?: string } {
+  return tokenUse === 'id' ? { audience: clientId } : {};
+}
+
+function hasExpectedClient(
+  claims: jwt.JwtPayload,
+  tokenUse: MpassTokenUse,
+  clientId: string,
+): boolean {
+  return tokenUse === 'id' || claims.client_id === clientId;
+}
+
+export class MpassJwtVerifier {
   private keys = new Map<string, KeyObject>();
   private fetchedAt = Number.NEGATIVE_INFINITY;
   private inflight: Promise<void> | null = null;
@@ -96,10 +118,10 @@ export class MpassIdTokenVerifier {
   private readonly cacheTtlMs: number;
   private readonly minRefetchIntervalMs: number;
 
-  constructor(private readonly options: IdTokenVerifierOptions) {
-    if (!options.jwksUrl || !options.issuer || !options.audience) {
+  constructor(private readonly options: JwtVerifierOptions) {
+    if (!options.jwksUrl || !options.issuer || !options.clientId) {
       throw new Error(
-        'id_token verifier needs a JWKS URL, issuer and audience',
+        `${options.tokenUse} token verifier needs a JWKS URL, issuer and client id`,
       );
     }
     this.fetchJwks = options.fetchJwks ?? fetchJwksOverHttp;
@@ -109,39 +131,42 @@ export class MpassIdTokenVerifier {
       options.minRefetchIntervalMs ?? DEFAULT_MIN_REFETCH_INTERVAL_MS;
   }
 
-  async verify(token: string): Promise<IdTokenClaims> {
-    const kid = readKid(token);
-    const key = await this.keyFor(kid);
+  async verify(token: string): Promise<JwtClaims> {
+    const { tokenUse, issuer, clientId } = this.options;
+    const reject: Reject = (reason) => new TokenRejectedError(reason, tokenUse);
+    const kid = readKid(token, reject);
+    const key = await this.keyFor(kid, reject);
 
     let claims: string | jwt.JwtPayload;
     try {
       claims = jwt.verify(token, key, {
         algorithms: [SIGNING_ALGORITHM],
-        issuer: this.options.issuer,
-        audience: this.options.audience,
+        issuer,
+        ...audienceCheck(tokenUse, clientId),
         clockTolerance: CLOCK_TOLERANCE_SECONDS,
         clockTimestamp: Math.floor(this.now() / 1000),
       });
     } catch (error) {
-      throw new IdTokenRejectedError(rejectionReason(error));
+      throw reject(rejectionReason(error));
     }
 
-    if (typeof claims !== 'object' || claims.token_use !== 'id') {
-      throw new IdTokenRejectedError('not-an-id-token');
+    if (typeof claims !== 'object' || claims.token_use !== tokenUse) {
+      throw reject('wrong-token-use');
     }
-    if (typeof claims.exp !== 'number') {
-      throw new IdTokenRejectedError('missing-exp');
+    if (!hasExpectedClient(claims, tokenUse, clientId)) {
+      throw reject('wrong-client');
     }
+    if (typeof claims.exp !== 'number') throw reject('missing-exp');
     return claims;
   }
 
-  private async keyFor(kid: string): Promise<KeyObject> {
+  private async keyFor(kid: string, reject: Reject): Promise<KeyObject> {
     if (this.isCacheStale()) await this.refresh();
     if (!this.keys.has(kid) && this.mayRefetch()) await this.refresh();
 
     if (this.keys.size === 0) throw new JwksUnavailableError();
     const key = this.keys.get(kid);
-    if (!key) throw new IdTokenRejectedError('unknown-kid');
+    if (!key) throw reject('unknown-kid');
     return key;
   }
 

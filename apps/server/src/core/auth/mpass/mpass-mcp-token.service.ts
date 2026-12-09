@@ -18,11 +18,11 @@ import { TokenService } from '../services/token.service';
 import { MpassAccountService } from './mpass-account.service';
 import { hasCorporateClaims } from './mpass-identity';
 import {
-  IdTokenClaims,
-  IdTokenRejectedError,
   JwksUnavailableError,
-  MpassIdTokenVerifier,
-} from './mpass-id-token.verifier';
+  JwtClaims,
+  MpassJwtVerifier,
+  TokenRejectedError,
+} from './mpass-jwt.verifier';
 import {
   MCP_SESSION_DEVICE_NAME,
   MCP_SESSION_KIND,
@@ -32,11 +32,23 @@ import {
 } from './mpass-mcp.config';
 
 export const MCP_MINT_CONFIG = Symbol('MCP_MINT_CONFIG');
-export const MCP_ID_TOKEN_VERIFIER = Symbol('MCP_ID_TOKEN_VERIFIER');
+export const MCP_TOKEN_VERIFIERS = Symbol('MCP_TOKEN_VERIFIERS');
+
+export interface McpTokenVerifiers {
+  idToken: MpassJwtVerifier;
+  accessToken: MpassJwtVerifier;
+}
+
+export interface McpMintCredentials {
+  idToken: string;
+  accessToken: string;
+}
 
 export type McpMintRefusalReason =
   | 'invalid-scope'
   | 'invalid-id-token'
+  | 'invalid-access-token'
+  | 'subject-mismatch'
   | 'missing-user-claim'
   | 'corporate-tenant-mismatch'
   | 'not-linked'
@@ -63,14 +75,16 @@ export interface McpAuthenticatedUser {
   oauth: { scopes: McpScope[] };
 }
 
-function readUserClaim(
-  claims: IdTokenClaims,
-  claimName: string,
-): string | null {
+function readStringClaim(claims: JwtClaims, claimName: string): string | null {
   const value = claims[claimName];
   if (typeof value !== 'string') return null;
   const trimmed = value.trim();
   return trimmed === '' ? null : trimmed;
+}
+
+function haveSameSubject(idClaims: JwtClaims, accessClaims: JwtClaims) {
+  const idSubject = readStringClaim(idClaims, 'sub');
+  return !!idSubject && idSubject === readStringClaim(accessClaims, 'sub');
 }
 
 function nowInSeconds(): number {
@@ -89,8 +103,8 @@ export class MpassMcpTokenService {
   constructor(
     @InjectKysely() private readonly db: KyselyDB,
     @Inject(MCP_MINT_CONFIG) private readonly config: McpMintConfig | null,
-    @Inject(MCP_ID_TOKEN_VERIFIER)
-    private readonly verifier: MpassIdTokenVerifier | null,
+    @Inject(MCP_TOKEN_VERIFIERS)
+    private readonly verifiers: McpTokenVerifiers | null,
     private readonly accountService: MpassAccountService,
     private readonly userRepo: UserRepo,
     private readonly workspaceRepo: WorkspaceRepo,
@@ -99,7 +113,7 @@ export class MpassMcpTokenService {
   ) {}
 
   isEnabled(): boolean {
-    return !!this.config && !!this.verifier;
+    return !!this.config && !!this.verifiers;
   }
 
   getMintSecret(): string {
@@ -107,29 +121,44 @@ export class MpassMcpTokenService {
   }
 
   async mint(
-    idToken: string,
+    credentials: McpMintCredentials,
     workspace: Workspace,
     requestedScope?: string,
   ): Promise<McpMintedToken> {
-    const { config, verifier } = this.requireEnabled();
+    const { config, verifiers } = this.requireEnabled();
 
     const scopes = parseRequestedScopes(requestedScope);
     if (scopes.length === 0) throw this.refuse('invalid-scope');
 
-    const claims = await this.verifyIdToken(verifier, idToken);
-    const sub = readUserClaim(claims, config.userClaim);
+    const { idClaims, accessClaims } = await this.verifyCredentials(
+      verifiers,
+      credentials,
+    );
+    const sub = readStringClaim(idClaims, config.userClaim);
     if (!sub) throw this.refuse('missing-user-claim');
-    if (!hasCorporateClaims(claims, config.corporateId)) {
+    if (!haveSameSubject(idClaims, accessClaims)) {
+      throw this.refuse('subject-mismatch', sub);
+    }
+    if (!hasCorporateClaims(accessClaims, config.corporateId)) {
       throw this.refuse('corporate-tenant-mismatch', sub);
     }
 
     const issuedAt = nowInSeconds();
+    const idExpiresAt = Number(idClaims.exp);
+    const accessExpiresAt = Number(accessClaims.exp);
     const expiresAt = Math.min(
       issuedAt + config.tokenTtlSeconds,
-      Number(claims.exp),
+      idExpiresAt,
+      accessExpiresAt,
     );
     const ttlSeconds = expiresAt - issuedAt;
-    if (ttlSeconds <= 0) throw this.refuse('invalid-id-token', sub);
+    if (ttlSeconds <= 0) {
+      const expired =
+        idExpiresAt <= accessExpiresAt
+          ? 'invalid-id-token'
+          : 'invalid-access-token';
+      throw this.refuse(expired, sub);
+    }
 
     const user = await this.findLinkedActiveUser(sub, workspace.id);
     const sessionId = await this.replaceMcpSession(
@@ -183,27 +212,49 @@ export class MpassMcpTokenService {
 
   private requireEnabled(): {
     config: McpMintConfig;
-    verifier: MpassIdTokenVerifier;
+    verifiers: McpTokenVerifiers;
   } {
-    if (!this.config || !this.verifier) {
+    if (!this.config || !this.verifiers) {
       throw new Error('MCP token minting is not configured');
     }
-    return { config: this.config, verifier: this.verifier };
+    return { config: this.config, verifiers: this.verifiers };
   }
 
-  private async verifyIdToken(
-    verifier: MpassIdTokenVerifier,
-    idToken: string,
-  ): Promise<IdTokenClaims> {
+  private async verifyCredentials(
+    verifiers: McpTokenVerifiers,
+    credentials: McpMintCredentials,
+  ): Promise<{ idClaims: JwtClaims; accessClaims: JwtClaims }> {
+    const [idResult, accessResult] = await Promise.allSettled([
+      this.verifyToken(
+        verifiers.idToken,
+        credentials.idToken,
+        'invalid-id-token',
+      ),
+      this.verifyToken(
+        verifiers.accessToken,
+        credentials.accessToken,
+        'invalid-access-token',
+      ),
+    ]);
+    if (idResult.status === 'rejected') throw idResult.reason;
+    if (accessResult.status === 'rejected') throw accessResult.reason;
+    return { idClaims: idResult.value, accessClaims: accessResult.value };
+  }
+
+  private async verifyToken(
+    verifier: MpassJwtVerifier,
+    token: string,
+    refusal: 'invalid-id-token' | 'invalid-access-token',
+  ): Promise<JwtClaims> {
     try {
-      return await verifier.verify(idToken);
+      return await verifier.verify(token);
     } catch (error) {
       if (error instanceof JwksUnavailableError) {
         throw this.refuse('verifier-unavailable');
       }
-      if (!(error instanceof IdTokenRejectedError)) throw error;
-      this.logger.warn(`MCP token mint refused: id_token ${error.reason}`);
-      throw new McpMintRefusedError('invalid-id-token');
+      if (!(error instanceof TokenRejectedError)) throw error;
+      this.logger.warn(`MCP token mint refused: ${error.message}`);
+      throw new McpMintRefusedError(refusal);
     }
   }
 
