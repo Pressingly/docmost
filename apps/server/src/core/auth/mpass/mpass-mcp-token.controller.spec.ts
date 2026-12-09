@@ -41,6 +41,17 @@ describe('McpMintSecretGuard', () => {
     ).toBe(true);
   });
 
+  it('hides the endpoint from a request that came through the public edge', () => {
+    expect(() =>
+      guardFor(true).canActivate(
+        contextWith({
+          [MCP_MINT_SECRET_HEADER]: SECRET,
+          [MPASS_HEADERS.edgeSecret]: 'e'.repeat(40),
+        }),
+      ),
+    ).toThrow(NotFoundException);
+  });
+
   it.each([{}, { [MCP_MINT_SECRET_HEADER]: `${SECRET}x` }])(
     'refuses %p',
     (headers) => {
@@ -108,6 +119,7 @@ describe('MpassMcpTokenController', () => {
   it.each([
     ['absent', {}],
     ['blank', { [MPASS_HEADERS.accessToken]: '  ' }],
+    ['sent twice', { [MPASS_HEADERS.accessToken]: 'a.b.c, a.b.c' }],
   ])('passes no access token when the header is %s', async (_, headers) => {
     const { mint, controller } = minting();
 

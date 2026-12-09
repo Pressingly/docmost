@@ -36,6 +36,18 @@ import { SkipTransform } from '../../../common/decorators/skip-transform.decorat
 export const NOT_LINKED_MESSAGE =
   'No Docmost account is linked to this mPass identity yet. Open Docmost once in your browser, then try again.';
 
+// The protected edge router injects the edge secret on every request, and
+// docmost-mcp never sends it: the mint is for the internal network only.
+function cameThroughPublicEdge(headers: HeaderBag): boolean {
+  return headers[MPASS_HEADERS.edgeSecret] !== undefined;
+}
+
+// A compact JWS has no comma or whitespace; Node joins a repeated header
+// with ", ", so such a value is a duplicated header, not a token.
+function isDuplicatedHeaderValue(value: string): boolean {
+  return /[\s,]/.test(value);
+}
+
 @Injectable()
 export class McpMintSecretGuard implements CanActivate {
   constructor(private readonly tokenService: MpassMcpTokenService) {}
@@ -44,10 +56,10 @@ export class McpMintSecretGuard implements CanActivate {
     if (!this.tokenService.isEnabled()) throw new NotFoundException();
 
     const request = context.switchToHttp().getRequest<FastifyRequest>();
-    const provided = readSingleHeader(
-      request.headers as HeaderBag,
-      MCP_MINT_SECRET_HEADER,
-    );
+    const headers = request.headers as HeaderBag;
+    if (cameThroughPublicEdge(headers)) throw new NotFoundException();
+
+    const provided = readSingleHeader(headers, MCP_MINT_SECRET_HEADER);
     if (!isValidEdgeSecret(this.tokenService.getMintSecret(), provided)) {
       throw new UnauthorizedException();
     }
@@ -85,10 +97,11 @@ function toHttpError(reason: McpMintRefusalReason) {
 }
 
 function readAccessToken(request: FastifyRequest): string | null {
-  return readSingleHeader(
+  const value = readSingleHeader(
     request.headers as HeaderBag,
     MPASS_HEADERS.accessToken,
   );
+  return value && !isDuplicatedHeaderValue(value) ? value : null;
 }
 
 @Controller('mpass/mcp')

@@ -347,7 +347,7 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     it('mints a bearer token for a linked mPass user', async () => {
       const { sub, user } = await linkedUser();
 
-      const response = await mint(tokensFor(sub));
+      const response = await mint({ ...tokensFor(sub), scope: 'read write' });
 
       expect(response.statusCode).toBe(200);
       expect(response.headers['cache-control']).toBe('no-store');
@@ -362,6 +362,15 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       const lifetime = sessions[0].expiresAt.getTime() - Date.now();
       expect(lifetime).toBeGreaterThan(3500_000);
       expect(lifetime).toBeLessThanOrEqual(3600_000);
+    });
+
+    it('grants read only when no scope is asked for', async () => {
+      const { sub } = await linkedUser();
+
+      const response = await mint(tokensFor(sub));
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json().scope).toBe('read');
     });
 
     it.each(['id', 'access'] as const)(
@@ -527,7 +536,26 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       });
 
       expect(response.statusCode).toBe(403);
-      expect(response.json().message).toBe('invalid_access_token');
+      expect(response.json().message).toBe('missing_access_token');
+      expect(await activeMcpSessions(user.id)).toHaveLength(0);
+    });
+
+    it('refuses a mint that came through the public edge', async () => {
+      const { sub, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(sub);
+
+      const response = await app.inject({
+        method: 'POST',
+        url: '/mpass/mcp/token',
+        headers: {
+          [MCP_MINT_SECRET_HEADER]: MINT_SECRET,
+          [MPASS_HEADERS.accessToken]: accessToken,
+          [MPASS_HEADERS.edgeSecret]: 'x'.repeat(40),
+        },
+        payload: { idToken },
+      });
+
+      expect(response.statusCode).toBe(404);
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
