@@ -7,7 +7,13 @@ export interface CurrentSession {
   sessionId: string;
 }
 
-const SKIPPED_PATH_PREFIXES = ['/api/health', '/assets/'];
+export const MCP_TOKEN_PATH_PREFIX = '/api/mpass/mcp/';
+
+const SKIPPED_PATH_PREFIXES = [
+  '/api/health',
+  '/assets/',
+  MCP_TOKEN_PATH_PREFIX,
+];
 
 function pathOf(url: string): string {
   return url.split('?')[0];

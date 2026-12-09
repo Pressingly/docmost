@@ -133,18 +133,25 @@ function decodeJwtClaims(token: string | null): Record<string, unknown> | null {
   }
 }
 
+export function hasCorporateClaims(
+  claims: Record<string, unknown> | null,
+  expectedCorporateId: string,
+): boolean {
+  if (!expectedCorporateId) return true;
+  return (
+    claims?.['custom:is_corporate'] === 'true' &&
+    claims?.['custom:corporate_id'] === expectedCorporateId
+  );
+}
+
 // The access token is not verified here: oauth2-proxy validated it, and the edge secret proves it came from there.
 export function isCorporateTenantAllowed(
   headers: HeaderBag,
   expectedCorporateId: string,
 ): boolean {
   if (!expectedCorporateId) return true;
-
-  const claims = decodeJwtClaims(
-    readSingleHeader(headers, MPASS_HEADERS.accessToken),
-  );
-  return (
-    claims?.['custom:is_corporate'] === 'true' &&
-    claims?.['custom:corporate_id'] === expectedCorporateId
+  return hasCorporateClaims(
+    decodeJwtClaims(readSingleHeader(headers, MPASS_HEADERS.accessToken)),
+    expectedCorporateId,
   );
 }

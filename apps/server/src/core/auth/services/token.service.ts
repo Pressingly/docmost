@@ -11,6 +11,7 @@ import {
   JwtAttachmentPayload,
   JwtCollabPayload,
   JwtExchangePayload,
+  JwtMcpAccessPayload,
   JwtMfaTokenPayload,
   JwtPayload,
   JwtPdfExportDownloadPayload,
@@ -120,6 +121,29 @@ export class TokenService {
     };
 
     return this.jwtService.sign(payload, { expiresIn });
+  }
+
+  async generateMcpAccessToken(opts: {
+    user: User;
+    sessionId: string;
+    scope: string;
+    issuedAt: number;
+    expiresInSeconds: number;
+  }): Promise<string> {
+    const { user, sessionId, scope, issuedAt, expiresInSeconds } = opts;
+    if (isUserDisabled(user)) {
+      throw new ForbiddenException();
+    }
+
+    const payload: JwtMcpAccessPayload = {
+      sub: user.id,
+      workspaceId: user.workspaceId,
+      sessionId,
+      scope,
+      type: JwtType.MCP_ACCESS,
+      iat: issuedAt,
+    };
+    return this.jwtService.sign(payload, { expiresIn: expiresInSeconds });
   }
 
   async generatePdfRenderToken(

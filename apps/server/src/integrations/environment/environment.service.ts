@@ -248,6 +248,41 @@ export class EnvironmentService {
     return this.getConfigValue('SMB_CORPORATE_ID', '').trim();
   }
 
+  getDocmostMcpMintSecret(): string {
+    return this.getConfigValue('DOCMOST_MCP_MINT_SECRET', '').trim();
+  }
+
+  getDocmostMcpIdTokenJwksUrl(): string {
+    return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_JWKS_URL', '').trim();
+  }
+
+  getDocmostMcpIdTokenIssuer(): string {
+    return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_ISSUER', '').trim();
+  }
+
+  getDocmostMcpIdTokenAudience(): string {
+    return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_AUDIENCE', '').trim();
+  }
+
+  getDocmostMcpAccessTokenJwksUrl(): string {
+    return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL', '').trim();
+  }
+
+  getDocmostMcpAccessTokenIssuer(): string {
+    return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_ISSUER', '').trim();
+  }
+
+  getDocmostMcpUserClaim(): string {
+    return (
+      this.getConfigValue('DOCMOST_MCP_USER_CLAIM', '').trim() ||
+      'cognito:username'
+    );
+  }
+
+  getDocmostMcpTokenTtl(): string {
+    return this.getConfigValue('DOCMOST_MCP_TOKEN_TTL', '').trim() || '1h';
+  }
+
   getStripePublishableKey(): string {
     return this.getConfigValue('STRIPE_PUBLISHABLE_KEY');
   }
