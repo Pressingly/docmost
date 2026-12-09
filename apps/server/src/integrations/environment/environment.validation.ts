@@ -136,9 +136,7 @@ export class EnvironmentVariables {
   TURBOPUFFER_REGION: string;
 
   @IsOptional()
-  @ValidateIf(
-    (obj) => obj.TURBOPUFFER_BASE_URL != '' && obj.TURBOPUFFER_BASE_URL != null,
-  )
+  @ValidateIf((obj) => obj.TURBOPUFFER_BASE_URL != '' && obj.TURBOPUFFER_BASE_URL != null)
   @IsUrl({ protocols: ['http', 'https'], require_tld: false })
   TURBOPUFFER_BASE_URL: string;
 

@@ -87,6 +87,12 @@ function haveSameSubject(idClaims: JwtClaims, accessClaims: JwtClaims) {
   return !!idSubject && idSubject === readStringClaim(accessClaims, 'sub');
 }
 
+function describeCorporateClaims(sub: string, claims: JwtClaims): string {
+  const isCorporate = JSON.stringify(claims['custom:is_corporate'] ?? null);
+  const corporateId = JSON.stringify(claims['custom:corporate_id'] ?? null);
+  return `MCP mint access token for sub ${sub}: is_corporate=${isCorporate} corporate_id=${corporateId}`;
+}
+
 function nowInSeconds(): number {
   return Math.floor(Date.now() / 1000);
 }
@@ -140,6 +146,7 @@ export class MpassMcpTokenService {
       throw this.refuse('subject-mismatch', sub);
     }
     if (!hasCorporateClaims(accessClaims, config.corporateId)) {
+      this.logger.warn(describeCorporateClaims(sub, accessClaims));
       throw this.refuse('corporate-tenant-mismatch', sub);
     }
 
