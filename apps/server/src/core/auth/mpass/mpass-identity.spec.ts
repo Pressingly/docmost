@@ -99,9 +99,19 @@ describe('readMpassIdentity', () => {
   });
 
   it('never keys on X-Auth-Request-User', () => {
-    const headers = edgeHeaders({ [MPASS_HEADERS.cognitoSub]: MPASS_ID });
-    const result = readMpassIdentity(headers, SECRET);
-    expect(result).toMatchObject({ identity: { mpassId: MPASS_ID } });
+    const headers = edgeHeaders({
+      [MPASS_HEADERS.cognitoSub]: MPASS_ID,
+      [MPASS_HEADERS.preferredUsername]: undefined,
+    });
+    expect(readMpassIdentity(headers, SECRET)).toEqual({
+      rejection: 'missing-mpass-id',
+      mpassIdForLogs: '-',
+    });
+  });
+
+  it('passes through an edge request that vouches for no one', () => {
+    const headers = { [MPASS_HEADERS.edgeSecret]: SECRET };
+    expect(readMpassIdentity(headers, SECRET)).toBeNull();
   });
 
   it('accepts an id_token in the access token header', () => {

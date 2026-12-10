@@ -110,6 +110,18 @@ function legacyCognitoSub(headers: HeaderBag): string | null {
   return headerSub && headerSub === tokenSub ? headerSub : null;
 }
 
+const IDENTITY_HEADERS = [
+  MPASS_HEADERS.cognitoSub,
+  MPASS_HEADERS.email,
+  MPASS_HEADERS.preferredUsername,
+  MPASS_HEADERS.accessToken,
+];
+
+// oauth2-proxy's skip-auth routes reach Docmost through the edge without vouching for anyone.
+function carriesIdentity(headers: HeaderBag): boolean {
+  return IDENTITY_HEADERS.some((name) => headers[name] !== undefined);
+}
+
 export function mpassIdForLogs(value: string | null): string {
   return value && !value.includes('@') ? value : '-';
 }
@@ -121,6 +133,7 @@ export function readMpassIdentity(
 ): MpassIdentityResult | null {
   const provided = readSingleHeader(headers, MPASS_HEADERS.edgeSecret);
   if (!isValidEdgeSecret(edgeSecret, provided)) return null;
+  if (!carriesIdentity(headers)) return null;
 
   const mpassId = forwardedMpassId(headers);
   if (!mpassId) {

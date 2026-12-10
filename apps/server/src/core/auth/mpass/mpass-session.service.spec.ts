@@ -465,6 +465,27 @@ describe('MpassSessionService.handle', () => {
     },
   );
 
+  it('leaves a skip-auth request without identity headers to Docmost', async () => {
+    const { service, sessionService, accountService } = setup({
+      sessions: { 'bob-token': { userId: BOB.id } },
+    });
+    const request = {
+      url: '/manifest.json',
+      headers: { [MPASS_HEADERS.edgeSecret]: SECRET },
+      cookies: { authToken: 'bob-token' },
+      raw: { workspace: WORKSPACE },
+    } as any;
+    const reply = buildReply();
+
+    await service.handle(request, reply);
+
+    expect(reply.code).not.toHaveBeenCalled();
+    expect(reply.clearCookie).not.toHaveBeenCalled();
+    expect(sessionService.revokeSession).not.toHaveBeenCalled();
+    expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+    expect(request.cookies.authToken).toBe('bob-token');
+  });
+
   it('does nothing before the workspace exists', async () => {
     const { service, accountService } = setup({});
     const request = buildRequest({});

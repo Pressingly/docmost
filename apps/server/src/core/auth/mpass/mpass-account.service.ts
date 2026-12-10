@@ -62,31 +62,42 @@ export class MpassAccountService {
     workspaceId: string,
     trx?: KyselyTransaction,
   ): Promise<string | null> {
-    const row = await (trx ?? this.db)
+    const [row] = await this.findAccounts([mpassId], workspaceId, trx);
+    return row?.userId ?? null;
+  }
+
+  // Read-only and one statement, so a relink committing in between cannot hide both keys.
+  async findLinkedOrLegacyUserId(
+    identity: MpassIdentity,
+    workspaceId: string,
+  ): Promise<string | null> {
+    const legacyKey = legacyKeyOf(identity);
+    const keys = legacyKey ? [identity.mpassId, legacyKey] : [identity.mpassId];
+    const rows = await this.findAccounts(keys, workspaceId);
+    const linked =
+      rows.find((row) => row.providerUserId === identity.mpassId) ?? rows[0];
+    return linked?.userId ?? null;
+  }
+
+  private findAccounts(
+    providerUserIds: string[],
+    workspaceId: string,
+    trx?: KyselyTransaction,
+  ) {
+    return (trx ?? this.db)
       .selectFrom('authAccounts')
       .innerJoin(
         'authProviders',
         'authProviders.id',
         'authAccounts.authProviderId',
       )
-      .select('authAccounts.userId')
-      .where('authAccounts.providerUserId', '=', mpassId)
+      .select(['authAccounts.userId', 'authAccounts.providerUserId'])
+      .where('authAccounts.providerUserId', 'in', providerUserIds)
       .where('authAccounts.workspaceId', '=', workspaceId)
       .where('authProviders.workspaceId', '=', workspaceId)
       .where('authProviders.name', '=', MPASS_PROVIDER_NAME)
       .where('authProviders.type', '=', MPASS_PROVIDER_TYPE)
-      .executeTakeFirst();
-    return row?.userId ?? null;
-  }
-
-  // Read-only: a link still stored under the Cognito sub counts until the next sign-in relinks it.
-  async findLinkedOrLegacyUserId(
-    identity: MpassIdentity,
-    workspaceId: string,
-  ): Promise<string | null> {
-    const linked = await this.findLinkedUserId(identity.mpassId, workspaceId);
-    if (linked || !hasLegacyKey(identity)) return linked;
-    return this.findLinkedUserId(identity.cognitoSub, workspaceId);
+      .execute();
   }
 
   async resolveUser(
@@ -152,18 +163,19 @@ export class MpassAccountService {
     providerId: string,
     workspaceId: string,
   ): Promise<string | null> {
-    if (!hasLegacyKey(identity)) return null;
+    const legacyKey = legacyKeyOf(identity);
+    if (!legacyKey) return null;
     const relinked = await trx
       .updateTable('authAccounts')
       .set({ providerUserId: identity.mpassId, updatedAt: new Date() })
-      .where('providerUserId', '=', identity.cognitoSub)
+      .where('providerUserId', '=', legacyKey)
       .where('authProviderId', '=', providerId)
       .where('workspaceId', '=', workspaceId)
       .returning('userId')
       .executeTakeFirst();
     if (!relinked) return null;
     this.logger.log(
-      `mPass account relinked for user ${relinked.userId}: sub ${identity.cognitoSub} -> mPass id ${identity.mpassId}`,
+      `mPass account relinked for user ${relinked.userId}: sub ${legacyKey} -> mPass id ${identity.mpassId}`,
     );
     return relinked.userId;
   }
@@ -319,10 +331,9 @@ export class MpassAccountService {
   }
 }
 
-function hasLegacyKey(
-  identity: MpassIdentity,
-): identity is MpassIdentity & { cognitoSub: string } {
-  return !!identity.cognitoSub && identity.cognitoSub !== identity.mpassId;
+function legacyKeyOf(identity: MpassIdentity): string | null {
+  const { cognitoSub, mpassId } = identity;
+  return cognitoSub && cognitoSub !== mpassId ? cognitoSub : null;
 }
 
 function refuse(reason: MpassRefusalReason): MpassResolution {

@@ -396,6 +396,22 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
         );
       });
 
+      it('prefers the mPass-id link over a legacy one', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const current = (
+          (await resolve({ ...who, cognitoSub: null }, workspace)) as any
+        ).user;
+        await legacyLink(
+          { ...identity(), cognitoSub: who.cognitoSub },
+          workspace,
+        );
+
+        expect(await service.findLinkedOrLegacyUserId(who, workspace.id)).toBe(
+          current.id,
+        );
+      });
+
       it('relinks once under concurrent sign-ins', async () => {
         const workspace = await newWorkspace();
         const who = identity();
