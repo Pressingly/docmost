@@ -23,7 +23,6 @@ const config: McpMintConfig = {
   audience: CLIENT_ID,
   accessTokenJwksUrl: `${IDP_ISSUER}/.well-known/jwks.json`,
   accessTokenIssuer: IDP_ISSUER,
-  userClaim: 'cognito:username',
   corporateId: CORPORATE_ID,
   tokenTtlSeconds: 3600,
 };

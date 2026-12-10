@@ -17,7 +17,6 @@ export interface McpMintConfig {
   audience: string;
   accessTokenJwksUrl: string;
   accessTokenIssuer: string;
-  userClaim: string;
   corporateId: string;
   tokenTtlSeconds: number;
 }
@@ -90,7 +89,6 @@ export function readMcpMintConfig(
       'DOCMOST_MCP_ACCESS_TOKEN_ISSUER',
       environmentService.getDocmostMcpAccessTokenIssuer(),
     ),
-    userClaim: environmentService.getDocmostMcpUserClaim(),
     corporateId: environmentService.getSmbCorporateId(),
     tokenTtlSeconds: parseTokenTtlSeconds(
       environmentService.getDocmostMcpTokenTtl(),
