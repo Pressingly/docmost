@@ -17,13 +17,30 @@ jest.mock('node:crypto', () => {
 
 const SECRET = 'a'.repeat(40);
 
+const MPASS_ID = '1020010000027870';
+const COGNITO_SUB = '296ad51c-c071-70b0-b56e-98c8cefd4584';
+
+const jwt = (claims: unknown) =>
+  `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
+
+const accessToken = (claims: Record<string, unknown> = {}) =>
+  jwt({ token_use: 'access', sub: COGNITO_SUB, username: MPASS_ID, ...claims });
+
 const edgeHeaders = (overrides: Record<string, any> = {}) => ({
   [MPASS_HEADERS.edgeSecret]: SECRET,
-  [MPASS_HEADERS.sub]: 'sub-123',
+  [MPASS_HEADERS.cognitoSub]: COGNITO_SUB,
   [MPASS_HEADERS.email]: 'Jane.Doe@Example.com',
-  [MPASS_HEADERS.preferredUsername]: 'jane',
+  [MPASS_HEADERS.preferredUsername]: MPASS_ID,
+  [MPASS_HEADERS.accessToken]: accessToken(),
   ...overrides,
 });
+
+const captureOffHeaders = (overrides: Record<string, any> = {}) =>
+  edgeHeaders({
+    [MPASS_HEADERS.email]: MPASS_ID,
+    [MPASS_HEADERS.preferredUsername]: undefined,
+    ...overrides,
+  });
 
 describe('isValidEdgeSecret', () => {
   beforeEach(() => jest.mocked(crypto.timingSafeEqual).mockClear());
@@ -59,11 +76,44 @@ describe('isValidEdgeSecret', () => {
 });
 
 describe('readMpassIdentity', () => {
-  it('returns the identity for a request with a valid edge secret', () => {
+  it('keys on Preferred-Username with email capture on', () => {
     expect(readMpassIdentity(edgeHeaders(), SECRET)).toEqual({
-      sub: 'sub-123',
-      email: 'jane.doe@example.com',
-      preferredUsername: 'jane',
+      identity: {
+        mpassId: MPASS_ID,
+        cognitoSub: COGNITO_SUB,
+        email: 'jane.doe@example.com',
+        preferredUsername: MPASS_ID,
+      },
+    });
+  });
+
+  it('keys on the bare email header with email capture off', () => {
+    expect(readMpassIdentity(captureOffHeaders(), SECRET)).toEqual({
+      identity: {
+        mpassId: MPASS_ID,
+        cognitoSub: COGNITO_SUB,
+        email: null,
+        preferredUsername: null,
+      },
+    });
+  });
+
+  it('never keys on X-Auth-Request-User', () => {
+    const headers = edgeHeaders({ [MPASS_HEADERS.cognitoSub]: MPASS_ID });
+    const result = readMpassIdentity(headers, SECRET);
+    expect(result).toMatchObject({ identity: { mpassId: MPASS_ID } });
+  });
+
+  it('accepts an id_token in the access token header', () => {
+    const headers = edgeHeaders({
+      [MPASS_HEADERS.accessToken]: jwt({
+        token_use: 'id',
+        sub: COGNITO_SUB,
+        'cognito:username': MPASS_ID,
+      }),
+    });
+    expect(readMpassIdentity(headers, SECRET)).toMatchObject({
+      identity: { mpassId: MPASS_ID, cognitoSub: COGNITO_SUB },
     });
   });
 
@@ -84,16 +134,61 @@ describe('readMpassIdentity', () => {
     expect(readMpassIdentity(headers, SECRET)).toBeNull();
   });
 
-  it('returns null without a sub', () => {
-    const headers = edgeHeaders({ [MPASS_HEADERS.sub]: '  ' });
-    expect(readMpassIdentity(headers, SECRET)).toBeNull();
+  it('refuses when no header carries an mPass id', () => {
+    const headers = edgeHeaders({ [MPASS_HEADERS.preferredUsername]: '  ' });
+    expect(readMpassIdentity(headers, SECRET)).toEqual({
+      rejection: 'missing-mpass-id',
+      mpassIdForLogs: '-',
+    });
   });
 
-  it('keeps the sub when the email is missing or malformed', () => {
+  it.each([
+    ['a missing access token', undefined],
+    ['a repeated access token', [accessToken(), accessToken()]],
+    ['a malformed access token', 'not-a-jwt'],
+    ['a token without username', accessToken({ username: undefined })],
+    ['a token of unknown use', accessToken({ token_use: 'refresh' })],
+  ])('refuses %s', (_name, token) => {
+    const headers = edgeHeaders({ [MPASS_HEADERS.accessToken]: token });
+    expect(readMpassIdentity(headers, SECRET)).toEqual({
+      rejection: 'token-without-mpass-id',
+      mpassIdForLogs: MPASS_ID,
+    });
+  });
+
+  it('refuses an mPass id the access token does not name', () => {
+    const headers = edgeHeaders({
+      [MPASS_HEADERS.accessToken]: accessToken({ username: '9000000001' }),
+    });
+    expect(readMpassIdentity(headers, SECRET)).toEqual({
+      rejection: 'mpass-id-mismatch',
+      mpassIdForLogs: MPASS_ID,
+    });
+  });
+
+  it('never logs an email-shaped forwarded id', () => {
+    const headers = edgeHeaders({
+      [MPASS_HEADERS.preferredUsername]: 'jane@example.com',
+    });
+    expect(readMpassIdentity(headers, SECRET)).toEqual({
+      rejection: 'mpass-id-mismatch',
+      mpassIdForLogs: '-',
+    });
+  });
+
+  it('drops a Cognito sub the access token does not carry', () => {
+    const headers = edgeHeaders({
+      [MPASS_HEADERS.cognitoSub]: 'b1c4c3e2-0000-7000-8000-000000000000',
+    });
+    expect(readMpassIdentity(headers, SECRET)).toMatchObject({
+      identity: { mpassId: MPASS_ID, cognitoSub: null },
+    });
+  });
+
+  it('keeps the mPass id when the email is missing or malformed', () => {
     const headers = edgeHeaders({ [MPASS_HEADERS.email]: 'not-an-email' });
     expect(readMpassIdentity(headers, SECRET)).toMatchObject({
-      sub: 'sub-123',
-      email: null,
+      identity: { mpassId: MPASS_ID, email: null },
     });
   });
 });
@@ -115,17 +210,19 @@ describe('deriveDisplayName', () => {
   it('prefers the preferred username', () => {
     expect(
       deriveDisplayName({
-        sub: 's',
+        mpassId: 's',
+        cognitoSub: null,
         email: 'x@y.co',
         preferredUsername: 'Jane',
       }),
     ).toBe('Jane');
   });
 
-  it('falls back to the email local part when the username is the sub', () => {
+  it('falls back to the email local part when the username is the mPass id', () => {
     expect(
       deriveDisplayName({
-        sub: 's',
+        mpassId: 's',
+        cognitoSub: null,
         email: 'jdoe@y.co',
         preferredUsername: 's',
       }),
@@ -135,7 +232,8 @@ describe('deriveDisplayName', () => {
   it('falls back to the email local part when the username is missing', () => {
     expect(
       deriveDisplayName({
-        sub: 's',
+        mpassId: 's',
+        cognitoSub: null,
         email: 'jdoe@y.co',
         preferredUsername: null,
       }),
@@ -145,7 +243,8 @@ describe('deriveDisplayName', () => {
   it('falls back to the email local part when the username is an mPass member id', () => {
     expect(
       deriveDisplayName({
-        sub: 's',
+        mpassId: 's',
+        cognitoSub: null,
         email: 'jdoe@y.co',
         preferredUsername: '1020010000027870',
       }),
@@ -155,7 +254,8 @@ describe('deriveDisplayName', () => {
   it('keeps a username that only contains digits among other characters', () => {
     expect(
       deriveDisplayName({
-        sub: 's',
+        mpassId: 's',
+        cognitoSub: null,
         email: 'jdoe@y.co',
         preferredUsername: 'jane2',
       }),
@@ -165,7 +265,8 @@ describe('deriveDisplayName', () => {
 
 describe('hasMemberIdAsName', () => {
   const who = {
-    sub: 's',
+    mpassId: 's',
+    cognitoSub: null,
     email: 'jdoe@y.co',
     preferredUsername: '1020010000027870',
   };

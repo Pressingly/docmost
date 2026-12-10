@@ -2,10 +2,22 @@ import { MpassSessionService } from './mpass-session.service';
 import { MPASS_HEADERS } from './mpass-identity';
 import { JwtType } from '../dto/jwt-payload';
 
-const accessToken = (claims: Record<string, unknown>) =>
-  ['h', Buffer.from(JSON.stringify(claims)).toString('base64url'), 's'].join(
-    '.',
-  );
+const BOB_MPASS_ID = '1020010000027870';
+const BOB_COGNITO_SUB = '296ad51c-c071-70b0-b56e-98c8cefd4584';
+
+const accessToken = (claims: Record<string, unknown> = {}) =>
+  [
+    'h',
+    Buffer.from(
+      JSON.stringify({
+        token_use: 'access',
+        sub: BOB_COGNITO_SUB,
+        username: BOB_MPASS_ID,
+        ...claims,
+      }),
+    ).toString('base64url'),
+    's',
+  ].join('.');
 const CORPORATE_TOKEN = accessToken({
   'custom:is_corporate': 'true',
   'custom:corporate_id': 'corp-1',
@@ -30,8 +42,10 @@ function buildRequest(opts: {
     url: opts.url ?? '/api/pages/info',
     headers: {
       [MPASS_HEADERS.edgeSecret]: SECRET,
-      [MPASS_HEADERS.sub]: 'sub-bob',
+      [MPASS_HEADERS.cognitoSub]: BOB_COGNITO_SUB,
       [MPASS_HEADERS.email]: 'bob@x.co',
+      [MPASS_HEADERS.preferredUsername]: BOB_MPASS_ID,
+      [MPASS_HEADERS.accessToken]: accessToken(),
       ...opts.headers,
     },
     cookies: opts.cookie ? { authToken: opts.cookie } : {},
@@ -53,6 +67,7 @@ function buildReply() {
 function setup(opts: {
   sessions?: Record<string, { userId: string }>;
   linkedUserId?: string | null;
+  legacyLinkedUserId?: string | null;
   resolution?: any;
   corporateId?: string;
   linkByEmail?: boolean;
@@ -103,6 +118,9 @@ function setup(opts: {
   };
   const accountService = {
     findLinkedUserId: jest.fn(async () => opts.linkedUserId ?? null),
+    findLinkedOrLegacyUserId: jest.fn(
+      async () => opts.legacyLinkedUserId ?? opts.linkedUserId ?? null,
+    ),
     resolveUser: jest.fn(async () => opts.resolution),
   };
   const workspaceRepo = { findFirst: jest.fn(async () => WORKSPACE) };
@@ -177,6 +195,25 @@ describe('MpassSessionService.handle', () => {
     expect(reply.code).toHaveBeenCalledWith(403);
     expect(sessionService.revokeSession).not.toHaveBeenCalled();
     expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
+  });
+
+  it('allows a bearer session of a user still linked under the Cognito sub', async () => {
+    const { service, accountService } = setup({
+      sessions: { 'bob-token': { userId: BOB.id } },
+      legacyLinkedUserId: BOB.id,
+    });
+    const reply = buildReply();
+
+    await service.handle(
+      buildRequest({ headers: { authorization: 'Bearer bob-token' } }),
+      reply,
+    );
+
+    expect(reply.code).not.toHaveBeenCalled();
+    expect(accountService.findLinkedOrLegacyUserId).toHaveBeenCalledWith(
+      expect.objectContaining({ mpassId: BOB_MPASS_ID }),
+      WORKSPACE.id,
+    );
   });
 
   it("allows the edge user's own session token as a bearer token", async () => {
@@ -276,7 +313,10 @@ describe('MpassSessionService.handle', () => {
 
     expect(sessionService.createSessionAndToken).toHaveBeenCalledWith(BOB);
     expect(accountService.resolveUser).toHaveBeenCalledWith(
-      expect.objectContaining({ sub: 'sub-bob' }),
+      expect.objectContaining({
+        mpassId: BOB_MPASS_ID,
+        cognitoSub: BOB_COGNITO_SUB,
+      }),
       WORKSPACE,
       { linkByEmail: false },
     );
@@ -355,6 +395,75 @@ describe('MpassSessionService.handle', () => {
     expect(request.cookies.authToken).toBeUndefined();
     expect(sessionService.createSessionAndToken).not.toHaveBeenCalled();
   });
+
+  it('looks the account up by the mPass id, never X-Auth-Request-User', async () => {
+    const { service, accountService } = setup({
+      sessions: { 'bob-token': { userId: BOB.id } },
+      linkedUserId: BOB.id,
+    });
+
+    await service.handle(buildRequest({ cookie: 'bob-token' }), buildReply());
+
+    expect(accountService.findLinkedUserId).toHaveBeenCalledWith(
+      BOB_MPASS_ID,
+      WORKSPACE.id,
+    );
+  });
+
+  it('keys on the bare email header with email capture off', async () => {
+    const { service, accountService } = setup({
+      resolution: { kind: 'user', user: BOB, created: false },
+    });
+    const request = buildRequest({
+      headers: {
+        [MPASS_HEADERS.email]: BOB_MPASS_ID,
+        [MPASS_HEADERS.preferredUsername]: undefined,
+      },
+    });
+
+    await service.handle(request, buildReply());
+
+    expect(accountService.resolveUser).toHaveBeenCalledWith(
+      expect.objectContaining({ mpassId: BOB_MPASS_ID, email: null }),
+      WORKSPACE,
+      { linkByEmail: false },
+    );
+  });
+
+  it.each([
+    [
+      'an mPass id the access token does not name',
+      { [MPASS_HEADERS.accessToken]: accessToken({ username: '9000000001' }) },
+    ],
+    ['a missing access token', { [MPASS_HEADERS.accessToken]: undefined }],
+    [
+      'no header carrying an mPass id',
+      { [MPASS_HEADERS.preferredUsername]: undefined },
+    ],
+  ])(
+    'refuses %s and drops the current session',
+    async (_name, headers: Record<string, any>) => {
+      const { service, sessionService, accountService } = setup({
+        sessions: { 'bob-token': { userId: BOB.id } },
+        linkedUserId: BOB.id,
+      });
+      const reply = buildReply();
+
+      await service.handle(
+        buildRequest({ cookie: 'bob-token', headers }),
+        reply,
+      );
+
+      expect(reply.code).toHaveBeenCalledWith(403);
+      expect(sessionService.revokeSession).toHaveBeenCalledWith(
+        'session-of-bob-token',
+        BOB.id,
+        WORKSPACE.id,
+      );
+      expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+      expect(accountService.resolveUser).not.toHaveBeenCalled();
+    },
+  );
 
   it('does nothing before the workspace exists', async () => {
     const { service, accountService } = setup({});
@@ -517,7 +626,7 @@ describe('MpassSessionService.handle', () => {
       const body = reply.send.mock.calls[0][0];
       expect(body).toContain('Access denied');
       expect(body).not.toContain('bob@x.co');
-      expect(body).not.toContain('sub-bob');
+      expect(body).not.toContain(BOB_MPASS_ID);
     });
 
     it('answers API calls with JSON', async () => {
@@ -535,7 +644,7 @@ describe('MpassSessionService.handle', () => {
       );
     });
 
-    it('logs a repeated refusal for the same sub once per minute, without the email', async () => {
+    it('logs a repeated refusal for the same mPass id once per minute, without the email', async () => {
       const { service } = refusedSetup();
       const warn = jest
         .spyOn((service as any).logger, 'warn')
@@ -545,7 +654,7 @@ describe('MpassSessionService.handle', () => {
       await service.handle(buildRequest({}), buildReply());
 
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0][0]).toContain('sub-bob');
+      expect(warn.mock.calls[0][0]).toContain(BOB_MPASS_ID);
       expect(warn.mock.calls[0][0]).not.toContain('bob@x.co');
     });
   });

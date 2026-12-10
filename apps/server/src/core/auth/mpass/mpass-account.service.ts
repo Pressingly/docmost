@@ -58,7 +58,7 @@ export class MpassAccountService {
   ) {}
 
   async findLinkedUserId(
-    sub: string,
+    mpassId: string,
     workspaceId: string,
     trx?: KyselyTransaction,
   ): Promise<string | null> {
@@ -70,13 +70,23 @@ export class MpassAccountService {
         'authAccounts.authProviderId',
       )
       .select('authAccounts.userId')
-      .where('authAccounts.providerUserId', '=', sub)
+      .where('authAccounts.providerUserId', '=', mpassId)
       .where('authAccounts.workspaceId', '=', workspaceId)
       .where('authProviders.workspaceId', '=', workspaceId)
       .where('authProviders.name', '=', MPASS_PROVIDER_NAME)
       .where('authProviders.type', '=', MPASS_PROVIDER_TYPE)
       .executeTakeFirst();
     return row?.userId ?? null;
+  }
+
+  // Read-only: a link still stored under the Cognito sub counts until the next sign-in relinks it.
+  async findLinkedOrLegacyUserId(
+    identity: MpassIdentity,
+    workspaceId: string,
+  ): Promise<string | null> {
+    const linked = await this.findLinkedUserId(identity.mpassId, workspaceId);
+    if (linked || !hasLegacyKey(identity)) return linked;
+    return this.findLinkedUserId(identity.cognitoSub, workspaceId);
   }
 
   async resolveUser(
@@ -88,11 +98,14 @@ export class MpassAccountService {
       await this.lockProvisioning(trx, workspace.id);
       const providerId = await this.ensureProvider(trx, workspace.id);
 
-      const linkedUserId = await this.findLinkedUserId(
-        identity.sub,
-        workspace.id,
-        trx,
-      );
+      const linkedUserId =
+        (await this.findLinkedUserId(identity.mpassId, workspace.id, trx)) ??
+        (await this.relinkLegacyAccount(
+          trx,
+          identity,
+          providerId,
+          workspace.id,
+        ));
       if (linkedUserId) {
         return this.resolveLinked(trx, linkedUserId, workspace.id, identity);
       }
@@ -115,13 +128,13 @@ export class MpassAccountService {
         trx,
         user.id,
         providerId,
-        identity.sub,
+        identity.mpassId,
         workspace.id,
       );
       return { kind: 'user', user, created: true } as MpassResolution;
     });
 
-    this.logResolution(identity.sub, resolution);
+    this.logResolution(identity.mpassId, resolution);
     return resolution;
   }
 
@@ -130,6 +143,29 @@ export class MpassAccountService {
     await sql`select pg_advisory_xact_lock(hashtextextended(${key}, 0))`.execute(
       trx,
     );
+  }
+
+  // Links made before accounts were keyed on the mPass id hold the Cognito sub; the same request vouches for both.
+  private async relinkLegacyAccount(
+    trx: KyselyTransaction,
+    identity: MpassIdentity,
+    providerId: string,
+    workspaceId: string,
+  ): Promise<string | null> {
+    if (!hasLegacyKey(identity)) return null;
+    const relinked = await trx
+      .updateTable('authAccounts')
+      .set({ providerUserId: identity.mpassId, updatedAt: new Date() })
+      .where('providerUserId', '=', identity.cognitoSub)
+      .where('authProviderId', '=', providerId)
+      .where('workspaceId', '=', workspaceId)
+      .returning('userId')
+      .executeTakeFirst();
+    if (!relinked) return null;
+    this.logger.log(
+      `mPass account relinked for user ${relinked.userId}: sub ${identity.cognitoSub} -> mPass id ${identity.mpassId}`,
+    );
+    return relinked.userId;
   }
 
   private async ensureProvider(
@@ -160,7 +196,7 @@ export class MpassAccountService {
     return created.id;
   }
 
-  // The sub is the identity; the email is an unverified label set once at creation, so it is never followed.
+  // The mPass id is the identity; the email is an unverified label set once at creation, so it is never followed.
   private async resolveLinked(
     trx: KyselyTransaction,
     userId: string,
@@ -217,7 +253,7 @@ export class MpassAccountService {
       trx,
       user.id,
       providerId,
-      identity.sub,
+      identity.mpassId,
       user.workspaceId,
     );
     return { kind: 'user', user, created: false };
@@ -260,27 +296,33 @@ export class MpassAccountService {
     trx: KyselyTransaction,
     userId: string,
     providerId: string,
-    sub: string,
+    mpassId: string,
     workspaceId: string,
   ) {
     await trx
       .insertInto('authAccounts')
       .values({
         userId,
-        providerUserId: sub,
+        providerUserId: mpassId,
         authProviderId: providerId,
         workspaceId,
       })
       .execute();
   }
 
-  private logResolution(sub: string, resolution: MpassResolution) {
+  private logResolution(mpassId: string, resolution: MpassResolution) {
     if (resolution.kind === 'user' && resolution.created) {
       this.logger.log(
-        `mPass created user ${resolution.user.id} for sub ${sub}`,
+        `mPass created user ${resolution.user.id} for mPass id ${mpassId}`,
       );
     }
   }
+}
+
+function hasLegacyKey(
+  identity: MpassIdentity,
+): identity is MpassIdentity & { cognitoSub: string } {
+  return !!identity.cognitoSub && identity.cognitoSub !== identity.mpassId;
 }
 
 function refuse(reason: MpassRefusalReason): MpassResolution {
