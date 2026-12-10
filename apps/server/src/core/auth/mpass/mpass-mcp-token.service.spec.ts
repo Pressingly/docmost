@@ -174,6 +174,32 @@ describe('MpassMcpTokenService.mint', () => {
     expect(tokenService.generateMcpAccessToken).not.toHaveBeenCalled();
   });
 
+  it('resolves the account by the mPass id, never the email', async () => {
+    const { service, accountService } = setup();
+
+    await service.mint(
+      credentials({ id: { email: 'someone@example.com' } }),
+      workspace,
+    );
+
+    expect(accountService.findLinkedUserId).toHaveBeenCalledWith(
+      MEMBER_ID,
+      workspace.id,
+    );
+  });
+
+  it('refuses an id_token without an mPass id even when it has an email', async () => {
+    const { service, accountService } = setup();
+    const tokens = credentials({
+      id: { 'cognito:username': undefined, email: 'someone@example.com' },
+    });
+
+    expect(await refusalOf(service.mint(tokens, workspace))).toBe(
+      'missing-user-claim',
+    );
+    expect(accountService.findLinkedUserId).not.toHaveBeenCalled();
+  });
+
   it('refuses an id_token without a subject as invalid', async () => {
     const { service } = setup();
     const tokens = credentials({
