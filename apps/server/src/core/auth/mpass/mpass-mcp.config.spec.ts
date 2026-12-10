@@ -15,7 +15,6 @@ function environment(overrides: Record<string, unknown> = {}) {
     audience: 'edge-client-id',
     accessTokenJwksUrl: 'https://cognito.test/.well-known/jwks.json',
     accessTokenIssuer: 'https://cognito.test',
-    userClaim: 'cognito:username',
     corporateId: 'corp-1',
     ttl: '1h',
     ...overrides,
@@ -28,7 +27,6 @@ function environment(overrides: Record<string, unknown> = {}) {
     getDocmostMcpIdTokenAudience: () => values.audience,
     getDocmostMcpAccessTokenJwksUrl: () => values.accessTokenJwksUrl,
     getDocmostMcpAccessTokenIssuer: () => values.accessTokenIssuer,
-    getDocmostMcpUserClaim: () => values.userClaim,
     getSmbCorporateId: () => values.corporateId,
     getDocmostMcpTokenTtl: () => values.ttl,
   } as any;
@@ -47,7 +45,6 @@ describe('readMcpMintConfig', () => {
       audience: 'edge-client-id',
       accessTokenJwksUrl: 'https://cognito.test/.well-known/jwks.json',
       accessTokenIssuer: 'https://cognito.test',
-      userClaim: 'cognito:username',
       corporateId: 'corp-1',
       tokenTtlSeconds: 3600,
     });

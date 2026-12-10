@@ -272,13 +272,6 @@ export class EnvironmentService {
     return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_ISSUER', '').trim();
   }
 
-  getDocmostMcpUserClaim(): string {
-    return (
-      this.getConfigValue('DOCMOST_MCP_USER_CLAIM', '').trim() ||
-      'cognito:username'
-    );
-  }
-
   getDocmostMcpTokenTtl(): string {
     return this.getConfigValue('DOCMOST_MCP_TOKEN_TTL', '').trim() || '1h';
   }

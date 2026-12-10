@@ -6,7 +6,7 @@ export const MIN_EDGE_SECRET_LENGTH = 32;
 
 export const MPASS_HEADERS = {
   edgeSecret: 'x-mpass-edge-secret',
-  sub: 'x-auth-request-user',
+  cognitoSub: 'x-auth-request-user',
   email: 'x-auth-request-email',
   preferredUsername: 'x-auth-request-preferred-username',
   accessToken: 'x-auth-request-access-token',
@@ -17,11 +17,22 @@ const MAX_NAME_LENGTH = 100;
 
 export type HeaderBag = Record<string, string | string[] | undefined>;
 
+// mpassId is the account key. cognitoSub is the key older links were stored under, kept only to relink them.
 export interface MpassIdentity {
-  sub: string;
+  mpassId: string;
+  cognitoSub: string | null;
   email: string | null;
   preferredUsername: string | null;
 }
+
+export type MpassIdentityRejection =
+  | 'missing-mpass-id'
+  | 'token-without-mpass-id'
+  | 'mpass-id-mismatch';
+
+export type MpassIdentityResult =
+  | { identity: MpassIdentity }
+  | { rejection: MpassIdentityRejection; mpassIdForLogs: string };
 
 function sha256(value: string): Buffer {
   return createHash('sha256').update(value, 'utf8').digest();
@@ -61,23 +72,88 @@ export function normalizeEmail(raw: string | null): string | null {
     : null;
 }
 
+// Preferred-Username carries the mPass id with email capture on; with it off the email header carries it bare.
+function forwardedMpassId(headers: HeaderBag): string | null {
+  const preferred = readSingleHeader(headers, MPASS_HEADERS.preferredUsername);
+  if (preferred) return preferred;
+  const email = readSingleHeader(headers, MPASS_HEADERS.email);
+  return email && !email.includes('@') ? email : null;
+}
+
+const TOKEN_MPASS_ID_CLAIMS: Record<string, string> = {
+  id: 'cognito:username',
+  access: 'username',
+};
+
+function readClaim(claims: Record<string, unknown> | null, name: string) {
+  const value = claims?.[name];
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function tokenMpassId(claims: Record<string, unknown> | null): string | null {
+  const claim = TOKEN_MPASS_ID_CLAIMS[String(claims?.['token_use'])];
+  return claim ? readClaim(claims, claim) : null;
+}
+
+function bindToToken(
+  headers: HeaderBag,
+  mpassId: string,
+): MpassIdentityRejection | null {
+  const expected = tokenMpassId(readAccessTokenClaims(headers));
+  if (!expected) return 'token-without-mpass-id';
+  return expected === mpassId ? null : 'mpass-id-mismatch';
+}
+
+function legacyCognitoSub(headers: HeaderBag): string | null {
+  const headerSub = readSingleHeader(headers, MPASS_HEADERS.cognitoSub);
+  const tokenSub = readClaim(readAccessTokenClaims(headers), 'sub');
+  return headerSub && headerSub === tokenSub ? headerSub : null;
+}
+
+const IDENTITY_HEADERS = [
+  MPASS_HEADERS.cognitoSub,
+  MPASS_HEADERS.email,
+  MPASS_HEADERS.preferredUsername,
+  MPASS_HEADERS.accessToken,
+];
+
+// oauth2-proxy's skip-auth routes reach Docmost through the edge without vouching for anyone.
+function carriesIdentity(headers: HeaderBag): boolean {
+  return IDENTITY_HEADERS.some((name) => headers[name] !== undefined);
+}
+
+export function mpassIdForLogs(value: string | null): string {
+  return value && !value.includes('@') ? value : '-';
+}
+
+// The access token is decoded, not verified: oauth2-proxy validated it, and the edge secret proves it came from there.
 export function readMpassIdentity(
   headers: HeaderBag,
   edgeSecret: string,
-): MpassIdentity | null {
+): MpassIdentityResult | null {
   const provided = readSingleHeader(headers, MPASS_HEADERS.edgeSecret);
   if (!isValidEdgeSecret(edgeSecret, provided)) return null;
+  if (!carriesIdentity(headers)) return null;
 
-  const sub = readSingleHeader(headers, MPASS_HEADERS.sub);
-  if (!sub) return null;
+  const mpassId = forwardedMpassId(headers);
+  if (!mpassId) {
+    return { rejection: 'missing-mpass-id', mpassIdForLogs: '-' };
+  }
+  const rejection = bindToToken(headers, mpassId);
+  if (rejection) {
+    return { rejection, mpassIdForLogs: mpassIdForLogs(mpassId) };
+  }
 
   return {
-    sub,
-    email: normalizeEmail(readSingleHeader(headers, MPASS_HEADERS.email)),
-    preferredUsername: readSingleHeader(
-      headers,
-      MPASS_HEADERS.preferredUsername,
-    ),
+    identity: {
+      mpassId,
+      cognitoSub: legacyCognitoSub(headers),
+      email: normalizeEmail(readSingleHeader(headers, MPASS_HEADERS.email)),
+      preferredUsername: readSingleHeader(
+        headers,
+        MPASS_HEADERS.preferredUsername,
+      ),
+    },
   };
 }
 
@@ -91,7 +167,7 @@ function isUsableUsername(identity: MpassIdentity): boolean {
   const username = identity.preferredUsername;
   return (
     !!username &&
-    username !== identity.sub &&
+    username !== identity.mpassId &&
     !username.includes('@') &&
     !isMpassMemberId(username)
   );
@@ -133,6 +209,10 @@ function decodeJwtClaims(token: string | null): Record<string, unknown> | null {
   }
 }
 
+function readAccessTokenClaims(headers: HeaderBag) {
+  return decodeJwtClaims(readSingleHeader(headers, MPASS_HEADERS.accessToken));
+}
+
 export function hasCorporateClaims(
   claims: Record<string, unknown> | null,
   expectedCorporateId: string,
@@ -151,7 +231,7 @@ export function isCorporateTenantAllowed(
 ): boolean {
   if (!expectedCorporateId) return true;
   return hasCorporateClaims(
-    decodeJwtClaims(readSingleHeader(headers, MPASS_HEADERS.accessToken)),
+    readAccessTokenClaims(headers),
     expectedCorporateId,
   );
 }

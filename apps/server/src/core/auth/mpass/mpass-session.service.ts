@@ -15,6 +15,7 @@ import {
 import {
   HeaderBag,
   isCorporateTenantAllowed,
+  MpassIdentity,
   readMpassIdentity,
 } from './mpass-identity';
 import { MpassAccountService } from './mpass-account.service';
@@ -51,11 +52,22 @@ export class MpassSessionService {
     if (!shouldHandleRequest(request.url)) return;
 
     const headers = request.headers as HeaderBag;
-    const identity = readMpassIdentity(
+    const result = readMpassIdentity(
       headers,
       this.environmentService.getMpassEdgeSecret(),
     );
-    if (!identity) return;
+    if (!result) return;
+
+    if ('rejection' in result) {
+      await this.refuseSignIn(
+        request,
+        reply,
+        result.mpassIdForLogs,
+        result.rejection,
+      );
+      return;
+    }
+    const { identity } = result;
 
     // Checked before the workspace lookup, so a foreign tenant cannot reach /api/auth/setup on a fresh install.
     if (
@@ -64,10 +76,12 @@ export class MpassSessionService {
         this.environmentService.getSmbCorporateId(),
       )
     ) {
-      this.logRefusal(identity.sub, 'corporate-tenant-mismatch');
-      const existing = await this.resolveWorkspace(request);
-      if (existing) await this.revokeCurrentSession(request, existing.id);
-      this.refuse(reply, request);
+      await this.refuseSignIn(
+        request,
+        reply,
+        identity.mpassId,
+        'corporate-tenant-mismatch',
+      );
       return;
     }
 
@@ -78,14 +92,12 @@ export class MpassSessionService {
       // JwtStrategy prefers the cookie over the bearer token, so a cookie would otherwise ride along unchecked.
       this.dropRequestCookie(request);
       if (await this.isMcpBearer(request)) {
-        this.logRefusal(identity.sub, 'mcp-token-on-public-host');
+        this.logRefusal(identity.mpassId, 'mcp-token-on-public-host');
         this.forbid(reply, request);
         return;
       }
-      if (
-        await this.isForeignSessionBearer(request, identity.sub, workspace.id)
-      ) {
-        this.logRefusal(identity.sub, 'bearer-session-of-another-user');
+      if (await this.isForeignSessionBearer(request, identity, workspace.id)) {
+        this.logRefusal(identity.mpassId, 'bearer-session-of-another-user');
         this.refuse(reply, request);
       }
       return;
@@ -96,7 +108,7 @@ export class MpassSessionService {
       workspace.id,
     );
     const linkedUserId = await this.accountService.findLinkedUserId(
-      identity.sub,
+      identity.mpassId,
       workspace.id,
     );
     if (isSameUser(current, linkedUserId)) return;
@@ -119,7 +131,7 @@ export class MpassSessionService {
     }
 
     if (resolution.kind === 'refused') {
-      this.logRefusal(identity.sub, resolution.reason);
+      this.logRefusal(identity.mpassId, resolution.reason);
       this.refuse(reply, request);
       return;
     }
@@ -130,14 +142,14 @@ export class MpassSessionService {
     await this.userRepo.updateLastLogin(resolution.user.id, workspace.id);
     this.setAuthCookie(reply, request, token);
     this.logger.log(
-      `mPass session issued for user ${resolution.user.id} (sub ${identity.sub})`,
+      `mPass session issued for user ${resolution.user.id} (mPass id ${identity.mpassId})`,
     );
   }
 
   // API-key and OAuth tokens carry their own type and are left to JwtStrategy; only session tokens are bound to the edge identity.
   private async isForeignSessionBearer(
     request: FastifyRequest,
-    sub: string,
+    identity: MpassIdentity,
     workspaceId: string,
   ): Promise<boolean> {
     const bearer = extractBearerTokenFromHeader(request);
@@ -145,7 +157,7 @@ export class MpassSessionService {
 
     const [session, linkedUserId] = await Promise.all([
       this.readCurrentSession(bearer, workspaceId),
-      this.accountService.findLinkedUserId(sub, workspaceId),
+      this.accountService.findLinkedOrLegacyUserId(identity, workspaceId),
     ]);
     return !isSameUser(session, linkedUserId);
   }
@@ -173,6 +185,18 @@ export class MpassSessionService {
     } catch {
       return false;
     }
+  }
+
+  private async refuseSignIn(
+    request: FastifyRequest,
+    reply: FastifyReply,
+    mpassId: string,
+    reason: string,
+  ) {
+    this.logRefusal(mpassId, reason);
+    const existing = await this.resolveWorkspace(request);
+    if (existing) await this.revokeCurrentSession(request, existing.id);
+    this.refuse(reply, request);
   }
 
   private async revokeCurrentSession(
@@ -258,9 +282,11 @@ export class MpassSessionService {
     });
   }
 
-  private logRefusal(sub: string, reason: string) {
-    if (!this.refusalLog.shouldLog(`${sub}:${reason}`, Date.now())) return;
-    this.logger.warn(`mPass sign-in refused for sub ${sub}: ${reason}`);
+  private logRefusal(mpassId: string, reason: string) {
+    if (!this.refusalLog.shouldLog(`${mpassId}:${reason}`, Date.now())) return;
+    this.logger.warn(
+      `mPass sign-in refused for mPass id ${mpassId}: ${reason}`,
+    );
   }
 
   private clearAuthCookie(reply: FastifyReply, request: FastifyRequest) {

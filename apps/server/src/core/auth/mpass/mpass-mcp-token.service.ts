@@ -16,7 +16,7 @@ import { isUserDisabled } from '../../../common/helpers';
 import { JwtMcpAccessPayload, JwtType } from '../dto/jwt-payload';
 import { TokenService } from '../services/token.service';
 import { MpassAccountService } from './mpass-account.service';
-import { hasCorporateClaims, isEmailShaped } from './mpass-identity';
+import { hasCorporateClaims } from './mpass-identity';
 import {
   JwksUnavailableError,
   JwtClaims,
@@ -88,16 +88,13 @@ function haveSameSubject(idClaims: JwtClaims, accessClaims: JwtClaims) {
   return !!idSubject && idSubject === readStringClaim(accessClaims, 'sub');
 }
 
-// DOCMOST_MCP_USER_CLAIM may be email when the edge keys users on it: an
-// email never reaches the logs, the mPass id does.
-function loggableSubject(sub: string): string {
-  return isEmailShaped(sub) ? '<email>' : sub;
-}
+// The mPass id, never the email: an email changes under capture, the mPass id does not.
+const MPASS_ID_CLAIM = 'cognito:username';
 
-function describeCorporateClaims(sub: string, claims: JwtClaims): string {
+function describeCorporateClaims(mpassId: string, claims: JwtClaims): string {
   const isCorporate = JSON.stringify(claims['custom:is_corporate'] ?? null);
   const corporateId = JSON.stringify(claims['custom:corporate_id'] ?? null);
-  return `MCP mint access token for sub ${loggableSubject(sub)}: is_corporate=${isCorporate} corporate_id=${corporateId}`;
+  return `MCP mint access token for mPass id ${mpassId}: is_corporate=${isCorporate} corporate_id=${corporateId}`;
 }
 
 function nowInSeconds(): number {
@@ -147,17 +144,17 @@ export class MpassMcpTokenService {
       verifiers,
       credentials,
     );
-    const sub = readStringClaim(idClaims, config.userClaim);
-    if (!sub) throw this.refuse('missing-user-claim');
+    const mpassId = readStringClaim(idClaims, MPASS_ID_CLAIM);
+    if (!mpassId) throw this.refuse('missing-user-claim');
     if (!readStringClaim(idClaims, 'sub')) {
-      throw this.refuse('invalid-id-token', sub);
+      throw this.refuse('invalid-id-token', mpassId);
     }
     if (!haveSameSubject(idClaims, accessClaims)) {
-      throw this.refuse('subject-mismatch', sub);
+      throw this.refuse('subject-mismatch', mpassId);
     }
     if (!hasCorporateClaims(accessClaims, config.corporateId)) {
-      this.logger.warn(describeCorporateClaims(sub, accessClaims));
-      throw this.refuse('corporate-tenant-mismatch', sub);
+      this.logger.warn(describeCorporateClaims(mpassId, accessClaims));
+      throw this.refuse('corporate-tenant-mismatch', mpassId);
     }
 
     const issuedAt = nowInSeconds();
@@ -174,10 +171,10 @@ export class MpassMcpTokenService {
         idExpiresAt <= accessExpiresAt
           ? 'invalid-id-token'
           : 'invalid-access-token';
-      throw this.refuse(expired, sub);
+      throw this.refuse(expired, mpassId);
     }
 
-    const user = await this.findLinkedActiveUser(sub, workspace.id);
+    const user = await this.findLinkedActiveUser(mpassId, workspace.id);
     const sessionId = await this.replaceMcpSession(
       user,
       new Date(expiresAt * 1000),
@@ -192,7 +189,7 @@ export class MpassMcpTokenService {
     });
 
     this.logger.log(
-      `MCP token minted for user ${user.id} (sub ${loggableSubject(sub)})`,
+      `MCP token minted for user ${user.id} (mPass id ${mpassId})`,
     );
     return { accessToken, tokenType: 'Bearer', expiresIn: ttlSeconds, scope };
   }
@@ -287,14 +284,17 @@ export class MpassMcpTokenService {
   }
 
   private async findLinkedActiveUser(
-    sub: string,
+    mpassId: string,
     workspaceId: string,
   ): Promise<User> {
-    const userId = await this.accountService.findLinkedUserId(sub, workspaceId);
-    if (!userId) throw this.refuse('not-linked', sub);
+    const userId = await this.accountService.findLinkedUserId(
+      mpassId,
+      workspaceId,
+    );
+    if (!userId) throw this.refuse('not-linked', mpassId);
 
     const user = await this.userRepo.findById(userId, workspaceId);
-    if (!user || isUserDisabled(user)) throw this.refuse('inactive', sub);
+    if (!user || isUserDisabled(user)) throw this.refuse('inactive', mpassId);
     return user;
   }
 
@@ -339,8 +339,8 @@ export class MpassMcpTokenService {
       .execute();
   }
 
-  private refuse(reason: McpMintRefusalReason, sub?: string) {
-    const who = sub ? ` for sub ${loggableSubject(sub)}` : '';
+  private refuse(reason: McpMintRefusalReason, mpassId?: string) {
+    const who = mpassId ? ` for mPass id ${mpassId}` : '';
     this.logger.warn(`MCP token mint refused${who}: ${reason}`);
     return new McpMintRefusedError(reason);
   }

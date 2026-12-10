@@ -1,7 +1,7 @@
 import { CamelCasePlugin, Kysely } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
 import postgres = require('postgres');
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import type { DbInterface } from '@docmost/db/types/db.interface';
 import { UserRepo } from '@docmost/db/repos/user/user.repo';
 import { GroupRepo } from '@docmost/db/repos/group/group.repo';
@@ -59,10 +59,22 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       return workspace as any;
     };
 
+    const newMpassId = () => `9${randomInt(10 ** 9, 10 ** 10)}`;
+
+    // What the code before mPass-id keying stored: X-Auth-Request-User, the Cognito sub.
+    const legacyLink = async (who: MpassIdentity, workspace: any) => {
+      const result = await resolve(
+        { ...who, mpassId: who.cognitoSub!, cognitoSub: null },
+        workspace,
+      );
+      return (result as any).user;
+    };
+
     const identity = (
       overrides: Partial<MpassIdentity> = {},
     ): MpassIdentity => ({
-      sub: randomUUID(),
+      mpassId: newMpassId(),
+      cognitoSub: randomUUID(),
       email: `${randomUUID()}@example.com`,
       preferredUsername: 'jane',
       ...overrides,
@@ -106,7 +118,7 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       expect((second as any).user.id).toBe(user.id);
       expect(user.role).toBe('member');
       expect(user.name).toBe('jane');
-      expect(await service.findLinkedUserId(who.sub, workspace.id)).toBe(
+      expect(await service.findLinkedUserId(who.mpassId, workspace.id)).toBe(
         user.id,
       );
 
@@ -295,6 +307,127 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
           LINK_ON,
         ),
       ).toEqual({ kind: 'refused', reason: 'inactive' });
+    });
+
+    describe('relinking accounts stored under the Cognito sub', () => {
+      it('moves the link to the mPass id on the next sign-in, without a second account', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const legacyUser = await legacyLink(who, workspace);
+        const log = jest.spyOn((service as any).logger, 'log');
+
+        const result = await resolve(who, workspace);
+
+        expect(result).toMatchObject({
+          kind: 'user',
+          created: false,
+          user: { id: legacyUser.id },
+        });
+        const accounts = await accountsFor(workspace.id);
+        expect(accounts).toHaveLength(1);
+        expect(accounts[0].providerUserId).toBe(who.mpassId);
+        expect(log).toHaveBeenCalledWith(
+          `mPass account relinked for user ${legacyUser.id}: sub ${who.cognitoSub} -> mPass id ${who.mpassId}`,
+        );
+        const users = await db
+          .selectFrom('users')
+          .select('id')
+          .where('workspaceId', '=', workspace.id)
+          .execute();
+        expect(users).toHaveLength(1);
+      });
+
+      it('finds the account by the mPass id once relinked', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const legacyUser = await legacyLink(who, workspace);
+        await resolve(who, workspace);
+
+        const again = await resolve({ ...who, cognitoSub: null }, workspace);
+
+        expect(again).toMatchObject({
+          kind: 'user',
+          user: { id: legacyUser.id },
+        });
+        expect(
+          await service.findLinkedUserId(who.cognitoSub!, workspace.id),
+        ).toBeNull();
+      });
+
+      it('never relinks without a Cognito sub, and never by email', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        await legacyLink(who, workspace);
+
+        const result = await resolve({ ...who, cognitoSub: null }, workspace);
+
+        expect(result).toEqual({
+          kind: 'refused',
+          reason: 'email-belongs-to-existing-user',
+        });
+        const accounts = await accountsFor(workspace.id);
+        expect(accounts.map((a) => a.providerUserId)).toEqual([who.cognitoSub]);
+      });
+
+      it('never relinks an account from another workspace', async () => {
+        const home = await newWorkspace();
+        const other = await newWorkspace();
+        const who = identity();
+        await legacyLink(who, home);
+
+        const result = await resolve(who, other);
+
+        expect(result).toMatchObject({ kind: 'user', created: true });
+        expect((await accountsFor(home.id))[0].providerUserId).toBe(
+          who.cognitoSub,
+        );
+      });
+
+      it('reads a legacy link without rewriting it', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const legacyUser = await legacyLink(who, workspace);
+
+        expect(await service.findLinkedOrLegacyUserId(who, workspace.id)).toBe(
+          legacyUser.id,
+        );
+        expect((await accountsFor(workspace.id))[0].providerUserId).toBe(
+          who.cognitoSub,
+        );
+      });
+
+      it('prefers the mPass-id link over a legacy one', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const current = (
+          (await resolve({ ...who, cognitoSub: null }, workspace)) as any
+        ).user;
+        await legacyLink(
+          { ...identity(), cognitoSub: who.cognitoSub },
+          workspace,
+        );
+
+        expect(await service.findLinkedOrLegacyUserId(who, workspace.id)).toBe(
+          current.id,
+        );
+      });
+
+      it('relinks once under concurrent sign-ins', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const legacyUser = await legacyLink(who, workspace);
+
+        const results = await Promise.all(
+          Array.from({ length: 5 }, () => resolve(who, workspace)),
+        );
+
+        expect(new Set(results.map((r: any) => r.user.id))).toEqual(
+          new Set([legacyUser.id]),
+        );
+        const accounts = await accountsFor(workspace.id);
+        expect(accounts).toHaveLength(1);
+        expect(accounts[0].providerUserId).toBe(who.mpassId);
+      });
     });
 
     it('provisions once under concurrent first requests', async () => {

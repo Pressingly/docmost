@@ -1,7 +1,7 @@
 import { CamelCasePlugin, Kysely } from 'kysely';
 import { PostgresJSDialect } from 'kysely-postgres-js';
 import postgres = require('postgres');
-import { generateKeyPairSync, randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomInt, randomUUID } from 'node:crypto';
 import * as jwt from 'jsonwebtoken';
 import { InjectionToken } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
@@ -39,7 +39,8 @@ import { LinkPreviewService } from '../../../integrations/link-preview/link-prev
 import { UserThrottlerGuard } from '../../../integrations/throttle/user-throttler.guard';
 import { MpassAccountService } from './mpass-account.service';
 import { MpassJwtVerifier } from './mpass-jwt.verifier';
-import { MPASS_HEADERS } from './mpass-identity';
+import { MPASS_HEADERS, MpassIdentity } from './mpass-identity';
+import { MpassSessionService } from './mpass-session.service';
 import { McpMintConfig, MCP_MINT_SECRET_HEADER } from './mpass-mcp.config';
 import { MpassMcpTokenService } from './mpass-mcp-token.service';
 import {
@@ -58,6 +59,7 @@ const AUDIENCE = 'edge-client-id';
 const KID = 'kid-1';
 const IDP_KID = 'idp-kid-1';
 const CORPORATE_ID = 'corp-1';
+const EDGE_SECRET = 'e'.repeat(40);
 
 const signingKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const idpKeys = generateKeyPairSync('rsa', { modulusLength: 2048 });
@@ -77,12 +79,22 @@ const config: McpMintConfig = {
   audience: AUDIENCE,
   accessTokenJwksUrl: 'https://cognito-idp.test/pool-1/.well-known/jwks.json',
   accessTokenIssuer: IDP_ISSUER,
-  userClaim: 'cognito:username',
   corporateId: CORPORATE_ID,
   tokenTtlSeconds: 3600,
 };
 
 type Claims = Record<string, unknown>;
+
+// An mPass user as the edge sees them: a digit mPass id and the Cognito sub UUID.
+interface Person {
+  mpassId: string;
+  cognitoSub: string;
+}
+
+const newPerson = (): Person => ({
+  mpassId: `9${randomInt(10 ** 9, 10 ** 10)}`,
+  cognitoSub: randomUUID(),
+});
 
 interface TokenOverrides {
   id?: Claims;
@@ -91,9 +103,10 @@ interface TokenOverrides {
   accessKey?: typeof idpKeys.privateKey;
 }
 
-function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
+function tokensFor(person: Person, overrides: TokenOverrides = {}) {
   const nowSeconds = Math.floor(Date.now() / 1000);
-  const subject = randomUUID();
+  const subject = person.cognitoSub;
+  const memberId = person.mpassId;
   const lifetime = { iat: nowSeconds, exp: nowSeconds + 7200 };
   const idToken = jwt.sign(
     {
@@ -134,6 +147,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     let accountService: MpassAccountService;
     let tokenService: TokenService;
     let userSessionRepo: UserSessionRepo;
+    let userRepo: UserRepo;
+    let mpassSessionService: MpassSessionService;
     let workspace: any;
 
     beforeAll(async () => {
@@ -143,7 +158,7 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         }),
         plugins: [new CamelCasePlugin()],
       });
-      const userRepo = new UserRepo(db as any);
+      userRepo = new UserRepo(db as any);
       const workspaceRepo = new WorkspaceRepo(db as any);
       userSessionRepo = new UserSessionRepo(db as any);
       const groupUserRepo = new GroupUserRepo(
@@ -161,6 +176,10 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         getAppSecret: () => APP_SECRET,
         isCloud: () => false,
         getCookieExpiresIn: () => new Date(Date.now() + 86_400_000),
+        getMpassEdgeSecret: () => EDGE_SECRET,
+        getSmbCorporateId: () => CORPORATE_ID,
+        isMpassLinkByEmail: () => false,
+        isHttps: () => true,
       };
       tokenService = new TokenService(
         new JwtService({
@@ -204,6 +223,16 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
           disconnectOtherSessions: jest.fn(),
           disconnectSession: jest.fn(),
         } as any,
+      );
+
+      mpassSessionService = new MpassSessionService(
+        environmentService as any,
+        workspaceRepo,
+        userRepo,
+        userSessionRepo,
+        tokenService,
+        sessionService,
+        accountService,
       );
 
       const stub = (provide: InjectionToken, useValue: unknown = {}) => ({
@@ -282,15 +311,66 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       await db?.destroy();
     });
 
-    const linkedUser = async () => {
-      const sub = randomUUID();
-      const resolution = await accountService.resolveUser(
-        { sub, email: `${sub}@example.com`, preferredUsername: 'jane' },
-        workspace,
-        { linkByEmail: false },
+    // The browser path with the headers oauth2-proxy sends when email capture is on.
+    const edgeHeaders = (person: Person) => ({
+      [MPASS_HEADERS.edgeSecret]: EDGE_SECRET,
+      [MPASS_HEADERS.cognitoSub]: person.cognitoSub,
+      [MPASS_HEADERS.email]: `${person.mpassId}.user@example.com`,
+      [MPASS_HEADERS.preferredUsername]: person.mpassId,
+      [MPASS_HEADERS.accessToken]: tokensFor(person).accessToken,
+    });
+
+    const browserSignIn = async (person: Person) => {
+      const reply: any = { setCookie: jest.fn(), clearCookie: jest.fn() };
+      reply.code = jest.fn(() => reply);
+      reply.type = jest.fn(() => reply);
+      reply.send = jest.fn(() => reply);
+      await mpassSessionService.handle(
+        {
+          url: '/home',
+          headers: edgeHeaders(person),
+          cookies: {},
+          raw: { workspace },
+        } as any,
+        reply,
       );
-      return { sub, user: (resolution as any).user };
+      return reply;
     };
+
+    const linkedUser = async () => {
+      const person = newPerson();
+      const reply = await browserSignIn(person);
+      expect(reply.setCookie).toHaveBeenCalled();
+      const userId = await accountService.findLinkedUserId(
+        person.mpassId,
+        workspace.id,
+      );
+      return { person, user: await userRepo.findById(userId!, workspace.id) };
+    };
+
+    // A link as the code before mPass-id keying stored it: under X-Auth-Request-User, the Cognito sub.
+    const legacyLinkedUser = async () => {
+      const person = newPerson();
+      const legacy: MpassIdentity = {
+        mpassId: person.cognitoSub,
+        cognitoSub: null,
+        email: `${person.mpassId}.user@example.com`,
+        preferredUsername: person.mpassId,
+      };
+      const resolution = await accountService.resolveUser(legacy, workspace, {
+        linkByEmail: false,
+      });
+      return { person, user: (resolution as any).user };
+    };
+
+    const providerUserIdsOf = async (userId: string) =>
+      (
+        await db
+          .selectFrom('authAccounts')
+          .select('providerUserId')
+          .where('userId', '=', userId)
+          .execute()
+      ).map((row) => row.providerUserId);
 
     const mintHeaders = (secret: string | null, accessToken: unknown) => ({
       ...(secret ? { [MCP_MINT_SECRET_HEADER]: secret } : {}),
@@ -310,8 +390,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         payload: body,
       });
 
-    const mintFor = async (sub: string, scope?: string) => {
-      const response = await mint({ ...tokensFor(sub), scope });
+    const mintFor = async (person: Person, scope?: string) => {
+      const response = await mint({ ...tokensFor(person), scope });
       expect(response.statusCode).toBe(200);
       return response.json().access_token as string;
     };
@@ -345,9 +425,12 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         .execute();
 
     it('mints a bearer token for a linked mPass user', async () => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
-      const response = await mint({ ...tokensFor(sub), scope: 'read write' });
+      const response = await mint({
+        ...tokensFor(person),
+        scope: 'read write',
+      });
 
       expect(response.statusCode).toBe(200);
       expect(response.headers['cache-control']).toBe('no-store');
@@ -364,10 +447,38 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       expect(lifetime).toBeLessThanOrEqual(3600_000);
     });
 
-    it('grants read only when no scope is asked for', async () => {
-      const { sub } = await linkedUser();
+    it('mints for the account a browser sign-in provisioned, keyed on the mPass id', async () => {
+      const { person, user } = await linkedUser();
 
-      const response = await mint(tokensFor(sub));
+      const response = await mint(tokensFor(person));
+
+      expect(response.statusCode).toBe(200);
+      expect(await providerUserIdsOf(user.id)).toEqual([person.mpassId]);
+      const claims = jwt.decode(response.json().access_token) as any;
+      expect(claims.sub).toBe(user.id);
+    });
+
+    it('mints for a legacy account only after a browser sign-in relinks it', async () => {
+      const { person, user } = await legacyLinkedUser();
+
+      const before = await mint(tokensFor(person));
+      expect(before.statusCode).toBe(403);
+      expect(before.json().message).toBe(NOT_LINKED_MESSAGE);
+
+      const usersBefore = await countUsers();
+      await browserSignIn(person);
+
+      expect(await countUsers()).toBe(usersBefore);
+      expect(await providerUserIdsOf(user.id)).toEqual([person.mpassId]);
+      const after = await mint(tokensFor(person));
+      expect(after.statusCode).toBe(200);
+      expect((jwt.decode(after.json().access_token) as any).sub).toBe(user.id);
+    });
+
+    it('grants read only when no scope is asked for', async () => {
+      const { person } = await linkedUser();
+
+      const response = await mint(tokensFor(person));
 
       expect(response.statusCode).toBe(200);
       expect(response.json().scope).toBe('read');
@@ -376,10 +487,10 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     it.each(['id', 'access'] as const)(
       'never outlives the %s token it was minted from',
       async (kind) => {
-        const { sub, user } = await linkedUser();
+        const { person, user } = await linkedUser();
         const exp = Math.floor(Date.now() / 1000) + 120;
 
-        const response = await mint(tokensFor(sub, { [kind]: { exp } }));
+        const response = await mint(tokensFor(person, { [kind]: { exp } }));
 
         expect(response.statusCode).toBe(200);
         expect(response.json().expires_in).toBeLessThanOrEqual(120);
@@ -391,10 +502,10 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     );
 
     it('leaves one active MCP session after concurrent mints', async () => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
       const responses = await Promise.all(
-        Array.from({ length: 5 }, () => mint(tokensFor(sub))),
+        Array.from({ length: 5 }, () => mint(tokensFor(person))),
       );
 
       expect(responses.map((r) => r.statusCode)).toEqual([
@@ -433,9 +544,9 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         { id: { 'cognito:username': undefined } },
       ],
     ])('refuses %s with 401', async (_, overrides) => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
-      const response = await mint(tokensFor(sub, overrides));
+      const response = await mint(tokensFor(person, overrides));
 
       expect(response.statusCode).toBe(401);
       expect(response.json().message).toBe('invalid_id_token');
@@ -479,9 +590,9 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         'token_subject_mismatch',
       ],
     ])('refuses %s with 403', async (_, overrides, message) => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
-      const response = await mint(tokensFor(sub, overrides));
+      const response = await mint(tokensFor(person, overrides));
 
       expect(response.statusCode).toBe(403);
       expect(response.json().message).toBe(message);
@@ -489,8 +600,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses the two tokens swapped between fields', async () => {
-      const { sub, user } = await linkedUser();
-      const { idToken, accessToken } = tokensFor(sub);
+      const { person, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(person);
 
       const response = await mint({
         idToken: accessToken,
@@ -502,9 +613,9 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses a mint without the access token header', async () => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
-      const response = await mint({ idToken: tokensFor(sub).idToken });
+      const response = await mint({ idToken: tokensFor(person).idToken });
 
       expect(response.statusCode).toBe(403);
       expect(response.json().message).toBe('missing_access_token');
@@ -512,9 +623,9 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses a blank access token header', async () => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
-      const response = await mint({ ...tokensFor(sub), accessToken: '   ' });
+      const response = await mint({ ...tokensFor(person), accessToken: '   ' });
 
       expect(response.statusCode).toBe(403);
       expect(response.json().message).toBe('missing_access_token');
@@ -522,8 +633,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses an access token header sent twice', async () => {
-      const { sub, user } = await linkedUser();
-      const { idToken, accessToken } = tokensFor(sub);
+      const { person, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(person);
 
       const response = await app.inject({
         method: 'POST',
@@ -541,8 +652,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses a mint that came through the public edge', async () => {
-      const { sub, user } = await linkedUser();
-      const { idToken, accessToken } = tokensFor(sub);
+      const { person, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(person);
 
       const response = await app.inject({
         method: 'POST',
@@ -560,8 +671,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('answers 401 for a bad id_token even without the access token header', async () => {
-      const { sub, user } = await linkedUser();
-      const { idToken } = tokensFor(sub, { idKey: strangerKeys.privateKey });
+      const { person, user } = await linkedUser();
+      const { idToken } = tokensFor(person, { idKey: strangerKeys.privateKey });
 
       const response = await mint({ idToken });
 
@@ -571,8 +682,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('does not read the access token from the body', async () => {
-      const { sub, user } = await linkedUser();
-      const { idToken, accessToken } = tokensFor(sub);
+      const { person, user } = await linkedUser();
+      const { idToken, accessToken } = tokensFor(person);
 
       const response = await app.inject({
         method: 'POST',
@@ -586,10 +697,10 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
-    it('refuses an unlinked sub without creating a user', async () => {
+    it('refuses an unlinked mPass id without creating a user', async () => {
       const before = await countUsers();
 
-      const response = await mint(tokensFor(randomUUID()));
+      const response = await mint(tokensFor(newPerson()));
 
       expect(response.statusCode).toBe(403);
       expect(response.json().message).toBe(NOT_LINKED_MESSAGE);
@@ -605,22 +716,22 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         { 'custom:is_corporate': undefined, 'custom:corporate_id': undefined },
       ],
     ])('refuses an access token with %s', async (_, claims) => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
 
-      const response = await mint(tokensFor(sub, { access: claims }));
+      const response = await mint(tokensFor(person, { access: claims }));
 
       expect(response.statusCode).toBe(403);
       expect(await activeMcpSessions(user.id)).toHaveLength(0);
     });
 
     it('ignores corporate claims on the id_token', async () => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
       const corporateIdToken = {
         'custom:is_corporate': 'true',
         'custom:corporate_id': CORPORATE_ID,
       };
       const response = await mint(
-        tokensFor(sub, {
+        tokensFor(person, {
           id: corporateIdToken,
           access: { 'custom:corporate_id': 'corp-2' },
         }),
@@ -631,16 +742,16 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses an unknown scope', async () => {
-      const { sub } = await linkedUser();
+      const { person } = await linkedUser();
 
-      const response = await mint({ ...tokensFor(sub), scope: 'admin' });
+      const response = await mint({ ...tokensFor(person), scope: 'admin' });
 
       expect(response.statusCode).toBe(400);
     });
 
     it('lets the token through a read-scoped route', async () => {
-      const { sub, user } = await linkedUser();
-      const token = await mintFor(sub);
+      const { person, user } = await linkedUser();
+      const token = await mintFor(person);
 
       const response = await call('/users/me', token);
 
@@ -649,8 +760,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses the token on a route without an OAuth scope', async () => {
-      const { sub } = await linkedUser();
-      const token = await mintFor(sub);
+      const { person } = await linkedUser();
+      const token = await mintFor(person);
 
       const response = await call('/sessions', token);
 
@@ -658,8 +769,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('refuses the token on a session-only route', async () => {
-      const { sub } = await linkedUser();
-      const token = await mintFor(sub);
+      const { person } = await linkedUser();
+      const token = await mintFor(person);
 
       const response = await call('/links/preview', token, {
         url: 'https://example.com',
@@ -672,12 +783,12 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('enforces the write scope', async () => {
-      const { sub } = await linkedUser();
-      const readOnly = await mintFor(sub, 'read');
+      const { person } = await linkedUser();
+      const readOnly = await mintFor(person, 'read');
 
       const refused = await call('/spaces/create', readOnly, { name: 'x' });
       const readAllowed = await call('/users/me', readOnly);
-      const readWrite = await mintFor(sub, 'read write');
+      const readWrite = await mintFor(person, 'read write');
       const allowed = await call('/spaces/create', readWrite, { name: 'x' });
 
       expect(refused.statusCode).toBe(403);
@@ -687,9 +798,9 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('revokes the previous MCP token on a new mint', async () => {
-      const { sub, user } = await linkedUser();
-      const first = await mintFor(sub);
-      const second = await mintFor(sub);
+      const { person, user } = await linkedUser();
+      const first = await mintFor(person);
+      const second = await mintFor(person);
 
       expect((await call('/users/me', first)).statusCode).toBe(401);
       expect((await call('/users/me', second)).statusCode).toBe(200);
@@ -697,7 +808,7 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('keeps the browser session when a token is minted', async () => {
-      const { sub, user } = await linkedUser();
+      const { person, user } = await linkedUser();
       const browser = await userSessionRepo.insertSession({
         userId: user.id,
         workspaceId: workspace.id,
@@ -705,14 +816,14 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         expiresAt: new Date(Date.now() + 86_400_000),
       });
 
-      await mintFor(sub);
+      await mintFor(person);
 
       expect(await userSessionRepo.findActiveById(browser.id)).toBeDefined();
     });
 
     it('dies with logout everywhere from a browser session', async () => {
-      const { sub, user } = await linkedUser();
-      const mcpToken = await mintFor(sub);
+      const { person, user } = await linkedUser();
+      const mcpToken = await mintFor(person);
       const browser = await userSessionRepo.insertSession({
         userId: user.id,
         workspaceId: workspace.id,
@@ -731,8 +842,8 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
     });
 
     it('stops working once the user is deactivated', async () => {
-      const { sub, user } = await linkedUser();
-      const token = await mintFor(sub);
+      const { person, user } = await linkedUser();
+      const token = await mintFor(person);
 
       await db
         .updateTable('users')
@@ -741,12 +852,12 @@ function tokensFor(memberId: string, overrides: TokenOverrides = {}) {
         .execute();
 
       expect((await call('/users/me', token)).statusCode).toBe(401);
-      expect((await mint(tokensFor(sub))).statusCode).toBe(403);
+      expect((await mint(tokensFor(person))).statusCode).toBe(403);
     });
 
     it('is not accepted where a browser session token is expected', async () => {
-      const { sub } = await linkedUser();
-      const token = await mintFor(sub);
+      const { person } = await linkedUser();
+      const token = await mintFor(person);
 
       await expect(tokenService.verifyJwt(token, 'access')).rejects.toThrow(
         'Token type does not match',
