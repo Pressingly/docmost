@@ -62,7 +62,7 @@ export default function GlobalSidebar() {
       disabled: !hasTemplates,
       prefetch: () => prefetchTemplates(),
     },
-  ];
+  ].filter((item) => !item.disabled);
   const { data: favoriteSpacesData, isPending: isFavoritesPending } = useFavoritesQuery("space");
   const favoriteSpaces = favoriteSpacesData?.pages.flatMap((p) => p.items) ?? [];
   const sortedFavoriteSpaces = [...favoriteSpaces]

@@ -1,4 +1,4 @@
-FROM dhi.io/node:26-debian13-dev AS base
+FROM dhi.io/node:26-debian13-dev@sha256:4625f13a07e66c9fde6cdc55c6d4f664dfdcd4071bf1139e3d863b9a39bed2cb AS base
 
 RUN npm install -g --allow-scripts=pnpm pnpm@12.21.0
 
@@ -7,6 +7,8 @@ FROM base AS builder
 WORKDIR /app
 
 COPY . .
+
+RUN sh scripts/check-no-ee.sh
 
 RUN pnpm install --frozen-lockfile
 RUN NX_DAEMON=false pnpm build
@@ -24,8 +26,6 @@ COPY --from=builder /app/apps/server/package.json /app/apps/server/package.json
 # Copy packages
 COPY --from=builder /app/packages/editor-ext/dist /app/packages/editor-ext/dist
 COPY --from=builder /app/packages/editor-ext/package.json /app/packages/editor-ext/package.json
-COPY --from=builder /app/packages/base-formula/dist /app/packages/base-formula/dist
-COPY --from=builder /app/packages/base-formula/package.json /app/packages/base-formula/package.json
 
 # Copy root package files
 COPY --from=builder /app/package.json /app/package.json
@@ -41,7 +41,7 @@ RUN find /app/node_modules/.pnpm -type f \( -name '*.d.ts' -o -name '*.d.mts' -o
 RUN mkdir -p /app/data/storage
 
 # runtime image has no shell or package manager, so everything above happens in the dev variant
-FROM dhi.io/node:26-debian13
+FROM dhi.io/node:26-debian13@sha256:c20350296f22c621dfe9dea5fc50d149721b6261c20a1862e069caf076ab2b47
 LABEL org.opencontainers.image.source="https://github.com/docmost/docmost"
 
 COPY --from=installer --chown=1000:1000 /app /app

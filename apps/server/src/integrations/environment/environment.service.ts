@@ -223,6 +223,59 @@ export class EnvironmentService {
     return !this.isCloud();
   }
 
+  isMpassHeaderSso(): boolean {
+    return (
+      this.getConfigValue('MPASS_HEADER_SSO', 'false').toLowerCase() === 'true'
+    );
+  }
+
+  getMpassEdgeSecret(): string {
+    return this.getConfigValue('MPASS_EDGE_SECRET', '').trim();
+  }
+
+  getMpassLogoutUrl(): string {
+    return this.getConfigValue('MPASS_LOGOUT_URL', '').trim();
+  }
+
+  isMpassLinkByEmail(): boolean {
+    return (
+      this.getConfigValue('MPASS_LINK_BY_EMAIL', 'false').toLowerCase() ===
+      'true'
+    );
+  }
+
+  getSmbCorporateId(): string {
+    return this.getConfigValue('SMB_CORPORATE_ID', '').trim();
+  }
+
+  getDocmostMcpMintSecret(): string {
+    return this.getConfigValue('DOCMOST_MCP_MINT_SECRET', '').trim();
+  }
+
+  getDocmostMcpIdTokenJwksUrl(): string {
+    return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_JWKS_URL', '').trim();
+  }
+
+  getDocmostMcpIdTokenIssuer(): string {
+    return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_ISSUER', '').trim();
+  }
+
+  getDocmostMcpIdTokenAudience(): string {
+    return this.getConfigValue('DOCMOST_MCP_ID_TOKEN_AUDIENCE', '').trim();
+  }
+
+  getDocmostMcpAccessTokenJwksUrl(): string {
+    return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL', '').trim();
+  }
+
+  getDocmostMcpAccessTokenIssuer(): string {
+    return this.getConfigValue('DOCMOST_MCP_ACCESS_TOKEN_ISSUER', '').trim();
+  }
+
+  getDocmostMcpTokenTtl(): string {
+    return this.getConfigValue('DOCMOST_MCP_TOKEN_TTL', '').trim() || '1h';
+  }
+
   getStripePublishableKey(): string {
     return this.getConfigValue('STRIPE_PUBLISHABLE_KEY');
   }

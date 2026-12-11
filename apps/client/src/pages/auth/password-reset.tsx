@@ -1,3 +1,5 @@
+import { isMpassHeaderSso } from "@/lib/config.ts";
+import { MpassSsoNotice } from "@/features/auth/mpass/mpass-sso-notice.tsx";
 import { PasswordResetForm } from "@/features/auth/components/password-reset-form";
 import { Link, useSearchParams } from "react-router-dom";
 import { useVerifyUserTokenQuery } from "@/features/auth/queries/auth-query";
@@ -7,6 +9,10 @@ import { useTranslation } from "react-i18next";
 import { DocumentTitle } from "@/components/ui/document-title.tsx";
 
 export default function PasswordReset() {
+  return isMpassHeaderSso() ? <MpassSsoNotice /> : <PasswordResetPage />;
+}
+
+function PasswordResetPage() {
   const { t } = useTranslation();
   const [searchParams] = useSearchParams();
   const { data, isLoading, isError } = useVerifyUserTokenQuery({

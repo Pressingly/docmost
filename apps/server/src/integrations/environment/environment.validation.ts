@@ -59,6 +59,10 @@ export class EnvironmentVariables {
   COLLAB_URL: string;
 
   @IsOptional()
+  @ValidateIf((obj) => obj.MPASS_HEADER_SSO === 'true')
+  @IsNotIn(['true'], {
+    message: 'MPASS_HEADER_SSO is only supported on self-hosted (CLOUD=false)',
+  })
   CLOUD: boolean;
 
   @IsOptional()
@@ -206,6 +210,84 @@ export class EnvironmentVariables {
     },
   )
   CLICKHOUSE_URL: string;
+
+  @IsOptional()
+  @ValidateIf((obj) => obj.MPASS_HEADER_SSO !== '')
+  @IsIn(['true', 'false'])
+  MPASS_HEADER_SSO: string;
+
+  @ValidateIf((obj) => obj.MPASS_HEADER_SSO === 'true')
+  @IsString()
+  @MinLength(32, {
+    message:
+      'MPASS_EDGE_SECRET must be at least 32 characters when MPASS_HEADER_SSO=true',
+  })
+  MPASS_EDGE_SECRET: string;
+
+  @IsOptional()
+  @ValidateIf(
+    (obj) => obj.MPASS_LOGOUT_URL != '' && obj.MPASS_LOGOUT_URL != null,
+  )
+  @IsUrl({ protocols: ['http', 'https'], require_tld: false })
+  MPASS_LOGOUT_URL: string;
+
+  @IsOptional()
+  @IsString()
+  SMB_CORPORATE_ID: string;
+
+  @IsOptional()
+  @ValidateIf((obj) => obj.MPASS_LINK_BY_EMAIL !== '')
+  @IsIn(['true', 'false'])
+  MPASS_LINK_BY_EMAIL: string;
+
+  @IsOptional()
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsString()
+  @MinLength(32, {
+    message: 'DOCMOST_MCP_MINT_SECRET must be at least 32 characters when set',
+  })
+  DOCMOST_MCP_MINT_SECRET: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_tld: false },
+    {
+      message:
+        'DOCMOST_MCP_ID_TOKEN_JWKS_URL must be an http(s) URL when DOCMOST_MCP_MINT_SECRET is set',
+    },
+  )
+  DOCMOST_MCP_ID_TOKEN_JWKS_URL: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsNotEmpty({
+    message:
+      'DOCMOST_MCP_ID_TOKEN_ISSUER is required when DOCMOST_MCP_MINT_SECRET is set',
+  })
+  DOCMOST_MCP_ID_TOKEN_ISSUER: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsNotEmpty({
+    message:
+      'DOCMOST_MCP_ID_TOKEN_AUDIENCE is required when DOCMOST_MCP_MINT_SECRET is set',
+  })
+  DOCMOST_MCP_ID_TOKEN_AUDIENCE: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsUrl(
+    { protocols: ['http', 'https'], require_tld: false },
+    {
+      message:
+        'DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL must be an http(s) URL when DOCMOST_MCP_MINT_SECRET is set',
+    },
+  )
+  DOCMOST_MCP_ACCESS_TOKEN_JWKS_URL: string;
+
+  @ValidateIf((obj) => !!obj.DOCMOST_MCP_MINT_SECRET)
+  @IsNotEmpty({
+    message:
+      'DOCMOST_MCP_ACCESS_TOKEN_ISSUER is required when DOCMOST_MCP_MINT_SECRET is set',
+  })
+  DOCMOST_MCP_ACCESS_TOKEN_ISSUER: string;
 }
 
 export function validate(config: Record<string, any>) {

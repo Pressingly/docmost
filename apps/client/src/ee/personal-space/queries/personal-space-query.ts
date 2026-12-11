@@ -1,34 +1,16 @@
-import {
-  useMutation,
-  useQuery,
-  useQueryClient,
-  UseQueryResult,
-} from "@tanstack/react-query";
-import { ISpace } from "@/features/space/types/space.types";
-import {
-  createPersonalSpace,
-  getPersonalSpace,
-} from "@/ee/personal-space/services/personal-space-service";
+// Clean-room stub (FOSS-877): written from AGPL core call sites only, contains no Docmost Enterprise code.
+export type PersonalSpace = {
+  slug: string;
+};
+
+export type PersonalSpaceQueryResult = {
+  data: PersonalSpace | undefined;
+};
+
+const NO_PERSONAL_SPACE: PersonalSpaceQueryResult = { data: undefined };
 
 export function usePersonalSpaceQuery(
-  enabled: boolean,
-): UseQueryResult<ISpace | null, Error> {
-  return useQuery({
-    queryKey: ["personal-space"],
-    queryFn: () => getPersonalSpace(),
-    enabled,
-    staleTime: 5 * 60 * 1000,
-  });
-}
-
-export function useCreatePersonalSpaceMutation() {
-  const queryClient = useQueryClient();
-
-  return useMutation<ISpace, Error, { name?: string }>({
-    mutationFn: (data) => createPersonalSpace(data),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["personal-space"] });
-      queryClient.invalidateQueries({ queryKey: ["spaces"] });
-    },
-  });
+  _enabled: boolean,
+): PersonalSpaceQueryResult {
+  return NO_PERSONAL_SPACE;
 }

@@ -40,6 +40,7 @@ import { ListWorkspaceUsersDto } from '../dto/list-workspace-users.dto';
 import { resolveWorkspaceUserListStatus } from '../workspace.util';
 import { WorkspaceRepo } from '@docmost/db/repos/workspace/workspace.repo';
 import { ApiKeyScope } from '../../../common/decorators/api-key-scope.decorator';
+import { MpassPasswordAuthGuard } from '../../auth/mpass/mpass-password-auth.guard';
 
 @UseGuards(JwtAuthGuard)
 @Controller('workspace')
@@ -244,6 +245,7 @@ export class WorkspaceController {
     );
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/create')
   async inviteUser(
@@ -265,6 +267,7 @@ export class WorkspaceController {
     );
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/resend')
   async resendInvite(
@@ -306,6 +309,7 @@ export class WorkspaceController {
   }
 
   @Public()
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/accept')
   async acceptInvite(
@@ -344,6 +348,7 @@ export class WorkspaceController {
     return this.workspaceService.checkHostname(checkHostnameDto.hostname);
   }
 
+  @UseGuards(MpassPasswordAuthGuard)
   @HttpCode(HttpStatus.OK)
   @Post('invites/link')
   async getInviteLink(

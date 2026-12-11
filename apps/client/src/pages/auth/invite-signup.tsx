@@ -1,9 +1,13 @@
+import { isMpassHeaderSso } from "@/lib/config.ts";
+import { MpassSsoNotice } from "@/features/auth/mpass/mpass-sso-notice.tsx";
 import { InviteSignUpForm } from "@/features/auth/components/invite-sign-up-form.tsx";
 import { useTranslation } from "react-i18next";
 import { DocumentTitle } from "@/components/ui/document-title.tsx";
 
 export default function InviteSignup() {
   const { t } = useTranslation();
+
+  if (isMpassHeaderSso()) return <MpassSsoNotice />;
 
   return (
     <>

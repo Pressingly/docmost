@@ -8,6 +8,7 @@ export enum JwtType {
   PDF_RENDER = 'pdf_render',
   PDF_EXPORT_DOWNLOAD = 'pdf_export_download',
   OAUTH_ACCESS = 'oauth_access',
+  MCP_ACCESS = 'mpass_mcp_access',
 }
 export type JwtPayload = {
   sub: string;
@@ -71,4 +72,14 @@ export type JwtOAuthPayload = {
   iss: string;
   jti: string;
   type: JwtType.OAUTH_ACCESS;
+};
+
+export type JwtMcpAccessPayload = {
+  sub: string;
+  workspaceId: string;
+  sessionId: string;
+  scope: string;
+  type: JwtType.MCP_ACCESS;
+  // The base jsonwebtoken adds expiresIn to, so exp matches the session row.
+  iat?: number;
 };

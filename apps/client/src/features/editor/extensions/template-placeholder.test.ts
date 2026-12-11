@@ -15,11 +15,6 @@ import { Collaboration } from "@tiptap/extension-collaboration";
 import { yUndoPluginKey } from "@tiptap/y-tiptap";
 import * as Y from "yjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  applyTemplateToPage,
-  withoutUploadPlaceholders,
-} from "@/ee/template/template.utils";
-import type { ITemplate } from "@/ee/template/types/template.types";
 import { TemplatePlaceholder } from "./template-placeholder";
 import { MarkdownClipboard } from "./markdown-clipboard";
 
@@ -65,32 +60,6 @@ function clickHint(editor: Editor, pos: number) {
 afterEach(() => editors.splice(0).forEach((editor) => editor.destroy()));
 
 describe("template placeholder", () => {
-  it("survives saving and applying a template without becoming text or clipboard HTML", () => {
-    const author = createEditor([paragraph(text("Owner: "), hint)], vi.fn());
-    const page = createEditor([paragraph()]);
-    const title = createEditor([paragraph()]);
-    const template = {
-      title: "Handoff",
-      content: withoutUploadPlaceholders(author.getJSON()),
-    } as ITemplate;
-
-    expect(applyTemplateToPage(page, title, template)).toBe(true);
-    expect(page.getJSON()).toEqual(author.getJSON());
-    expect(
-      page.view.dom
-        .querySelector(".template-placeholder")
-        ?.getAttribute("aria-label"),
-    ).toBe(hint.attrs.hint);
-    expect(page.getText()).toBe("Owner: ");
-    page.commands.selectAll();
-    const copied = page.view.serializeForClipboard(
-      page.state.selection.content(),
-    );
-    expect(copied.text).toBe("Owner: ");
-    expect(copied.dom.innerHTML).not.toContain(hint.attrs.hint);
-    expect(page.getHTML()).not.toContain(hint.attrs.hint);
-  });
-
   it("replaces only the selected inline hint, keeping its formatting and neighboring content", () => {
     const editor = createEditor([
       paragraph(

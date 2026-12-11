@@ -43,6 +43,14 @@ export function isCloud(): boolean {
   return castToBoolean(getConfigValue("CLOUD"));
 }
 
+export function isMpassHeaderSso(): boolean {
+  return castToBoolean(getConfigValue("MPASS_HEADER_SSO"));
+}
+
+export function getMpassLogoutUrl(): string {
+  return getConfigValue("MPASS_LOGOUT_URL");
+}
+
 export function isBetaPublicSpaces(): boolean {
   return castToBoolean(getConfigValue("BETA_PUBLIC_SPACES"));
 }
