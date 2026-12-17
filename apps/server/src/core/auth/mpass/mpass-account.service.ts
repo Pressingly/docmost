@@ -21,6 +21,7 @@ import {
 import {
   deriveDisplayName,
   hasMemberIdAsName,
+  isPlaceholderEmail,
   MPASS_PROVIDER_NAME,
   MPASS_PROVIDER_TYPE,
   MpassIdentity,
@@ -218,7 +219,40 @@ export class MpassAccountService {
     const user = await this.userRepo.findById(userId, workspaceId, { trx });
     if (!user || isUserDisabled(user)) return refuse('inactive');
     const named = await this.replaceMemberIdName(trx, user, identity);
-    return { kind: 'user', user: named, created: false };
+    const addressed = await this.replacePlaceholderEmail(trx, named, identity);
+    return { kind: 'user', user: addressed, created: false };
+  }
+
+  // Trusts the header email exactly as createMember does, and only for accounts a migration pre-provisioned.
+  private async replacePlaceholderEmail(
+    trx: KyselyTransaction,
+    user: User,
+    identity: MpassIdentity,
+  ): Promise<User> {
+    if (!isPlaceholderEmail(user.email)) return user;
+    if (!identity.email || isPlaceholderEmail(identity.email)) return user;
+    const email = identity.email.toLowerCase();
+    const holder = await this.userRepo.findByEmail(email, user.workspaceId, {
+      trx,
+    });
+    if (holder) {
+      this.logger.warn(
+        `mPass kept the placeholder email of user ${user.id} (mPass id ${identity.mpassId}): another user ${holder.id} holds the mPass email`,
+      );
+      return user;
+    }
+    await this.userRepo.updateUser({ email }, user.id, user.workspaceId, trx);
+    this.auditService.log({
+      event: AuditEvent.USER_UPDATED,
+      resourceType: AuditResource.USER,
+      resourceId: user.id,
+      changes: {
+        before: { placeholderEmail: true },
+        after: { placeholderEmail: false },
+      },
+      metadata: { source: 'mpass' },
+    });
+    return { ...user, email };
   }
 
   // Accounts created before member ids were filtered carry the id as their name; a name the user chose is left alone.
