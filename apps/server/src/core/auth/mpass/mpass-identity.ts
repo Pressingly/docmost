@@ -180,6 +180,16 @@ export function deriveDisplayName(identity: MpassIdentity): string {
   return name.slice(0, MAX_NAME_LENGTH);
 }
 
+// Migrations pre-provision authors as `<mpassId>@placeholder.invalid` until they sign in.
+export const MPASS_PLACEHOLDER_EMAIL_DOMAIN = 'placeholder.invalid';
+
+export function isPlaceholderEmail(email: string | null): boolean {
+  return (
+    !!email &&
+    email.toLowerCase().endsWith(`@${MPASS_PLACEHOLDER_EMAIL_DOMAIN}`)
+  );
+}
+
 export function hasMemberIdAsName(
   name: string,
   identity: MpassIdentity,

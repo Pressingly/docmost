@@ -277,6 +277,203 @@ const databaseUrl = process.env.MPASS_TEST_DATABASE_URL;
       expect(result.user.name).toBe('Jane Doe');
     });
 
+    describe('placeholder emails from a migration', () => {
+      const placeholderFor = (mpassId: string) =>
+        `${mpassId}@placeholder.invalid`;
+
+      const preProvision = async (who: MpassIdentity, workspace: any) => {
+        const { user } = (await resolve(who, workspace)) as any;
+        await userRepo.updateUser(
+          { email: placeholderFor(who.mpassId) },
+          user.id,
+          workspace.id,
+        );
+        auditService.log.mockClear();
+        return user;
+      };
+
+      const userUpdates = () =>
+        auditService.log.mock.calls.filter(
+          ([entry]) => entry.event === AuditEvent.USER_UPDATED,
+        );
+
+      const storedEmail = async (userId: string, workspaceId: string) =>
+        (await userRepo.findById(userId, workspaceId)).email;
+
+      it('swaps the placeholder for the mPass email on sign-in', async () => {
+        const workspace = await newWorkspace();
+        const who = identity({ email: 'jane.doe@example.com' });
+        const user = await preProvision(who, workspace);
+
+        const result = (await resolve(who, workspace)) as any;
+
+        expect(result.user.email).toBe('jane.doe@example.com');
+        expect(await storedEmail(user.id, workspace.id)).toBe(
+          'jane.doe@example.com',
+        );
+        expect(userUpdates()).toEqual([
+          [
+            {
+              event: AuditEvent.USER_UPDATED,
+              resourceType: 'user',
+              resourceId: user.id,
+              changes: {
+                before: { placeholderEmail: true },
+                after: { placeholderEmail: false },
+              },
+              metadata: { source: 'mpass' },
+            },
+          ],
+        ]);
+      });
+
+      it('keeps the placeholder and warns without the email when another user holds it', async () => {
+        const workspace = await newWorkspace();
+        const who = identity({ email: 'taken@example.com' });
+        const user = await preProvision(who, workspace);
+        const holder = await localUser(workspace.id, 'taken@example.com');
+        await db
+          .updateTable('users')
+          .set({ email: 'Taken@Example.com' })
+          .where('id', '=', holder.id)
+          .execute();
+        const warn = jest.spyOn((service as any).logger, 'warn');
+
+        const result = (await resolve(who, workspace)) as any;
+
+        expect(result.user.email).toBe(placeholderFor(who.mpassId));
+        expect(await storedEmail(user.id, workspace.id)).toBe(
+          placeholderFor(who.mpassId),
+        );
+        expect(warn).toHaveBeenCalledWith(
+          `mPass kept the placeholder email of user ${user.id} (mPass id ${who.mpassId}): another user ${holder.id} holds the mPass email`,
+        );
+        expect(warn.mock.calls.flat().join(' ')).not.toMatch(/taken@/i);
+        expect(userUpdates()).toHaveLength(0);
+        warn.mockRestore();
+      });
+
+      it('leaves a non-placeholder email alone', async () => {
+        const workspace = await newWorkspace();
+        const who = identity({ email: 'old@example.com' });
+        const { user } = (await resolve(who, workspace)) as any;
+        auditService.log.mockClear();
+
+        const result = (await resolve(
+          { ...who, email: 'new@example.com' },
+          workspace,
+        )) as any;
+
+        expect(result.user.email).toBe('old@example.com');
+        expect(await storedEmail(user.id, workspace.id)).toBe(
+          'old@example.com',
+        );
+        expect(userUpdates()).toHaveLength(0);
+      });
+
+      it('keeps the placeholder when the mPass email is missing', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const user = await preProvision(who, workspace);
+
+        const result = (await resolve(
+          { ...who, email: null },
+          workspace,
+        )) as any;
+
+        expect(result.user.email).toBe(placeholderFor(who.mpassId));
+        expect(await storedEmail(user.id, workspace.id)).toBe(
+          placeholderFor(who.mpassId),
+        );
+        expect(userUpdates()).toHaveLength(0);
+      });
+
+      it('keeps the placeholder when the mPass email is itself a placeholder', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        const user = await preProvision(who, workspace);
+
+        const result = (await resolve(
+          { ...who, email: 'someone@PLACEHOLDER.invalid' },
+          workspace,
+        )) as any;
+
+        expect(result.user.email).toBe(placeholderFor(who.mpassId));
+        expect(await storedEmail(user.id, workspace.id)).toBe(
+          placeholderFor(who.mpassId),
+        );
+        expect(userUpdates()).toHaveLength(0);
+      });
+
+      it('refuses an unlinked identity whose email is a placeholder', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+
+        const result = await resolve(
+          { ...who, email: placeholderFor(who.mpassId) },
+          workspace,
+          LINK_ON,
+        );
+
+        expect(result).toEqual({
+          kind: 'refused',
+          reason: 'placeholder-email',
+        });
+        const users = await db
+          .selectFrom('users')
+          .select('id')
+          .where('workspaceId', '=', workspace.id)
+          .execute();
+        expect(users).toHaveLength(0);
+        expect(await accountsFor(workspace.id)).toHaveLength(0);
+      });
+
+      it('never links an unlinked placeholder user by its placeholder email', async () => {
+        const workspace = await newWorkspace();
+        const who = identity();
+        await localUser(workspace.id, placeholderFor(who.mpassId));
+
+        const result = await resolve(
+          { ...who, email: placeholderFor(who.mpassId) },
+          workspace,
+          LINK_ON,
+        );
+
+        expect(result).toEqual({
+          kind: 'refused',
+          reason: 'placeholder-email',
+        });
+        expect(await accountsFor(workspace.id)).toHaveLength(0);
+      });
+
+      it('replaces a member-id name and the placeholder in one sign-in', async () => {
+        const workspace = await newWorkspace();
+        const who = identity({
+          email: 'jane.doe@example.com',
+          preferredUsername: '1020010000027870',
+        });
+        const user = await preProvision(who, workspace);
+        await userRepo.updateUser(
+          { name: '1020010000027870' },
+          user.id,
+          workspace.id,
+        );
+
+        const result = (await resolve(who, workspace)) as any;
+
+        expect(result.user).toMatchObject({
+          name: 'jane.doe',
+          email: 'jane.doe@example.com',
+        });
+        const stored = await userRepo.findById(user.id, workspace.id);
+        expect(stored).toMatchObject({
+          name: 'jane.doe',
+          email: 'jane.doe@example.com',
+        });
+        expect(userUpdates()).toHaveLength(2);
+      });
+    });
+
     it('refuses an unknown identity without an email but accepts a linked one', async () => {
       const workspace = await newWorkspace();
       const who = identity();
