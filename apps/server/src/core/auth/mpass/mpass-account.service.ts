@@ -29,6 +29,7 @@ import {
 
 export type MpassRefusalReason =
   | 'missing-email'
+  | 'placeholder-email'
   | 'inactive'
   | 'email-belongs-to-existing-user'
   | 'privileged-account'
@@ -124,6 +125,9 @@ export class MpassAccountService {
 
       if (!identity.email) {
         return refuse('missing-email');
+      }
+      if (isPlaceholderEmail(identity.email)) {
+        return refuse('placeholder-email');
       }
 
       const existing = await this.userRepo.findByEmail(
