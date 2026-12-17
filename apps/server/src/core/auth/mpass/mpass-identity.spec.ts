@@ -3,6 +3,7 @@ import {
   deriveDisplayName,
   hasMemberIdAsName,
   isCorporateTenantAllowed,
+  isPlaceholderEmail,
   isSafeLogoutUrl,
   isValidEdgeSecret,
   MPASS_HEADERS,
@@ -345,5 +346,25 @@ describe('isCorporateTenantAllowed', () => {
     ['an undecodable payload', headersWith('h.%%%.s')],
   ])('refuses %s when enforced', (_name, headers) => {
     expect(isCorporateTenantAllowed(headers, 'corp-1')).toBe(false);
+  });
+});
+
+describe('isPlaceholderEmail', () => {
+  it.each([
+    '1020010000027870@placeholder.invalid',
+    '1020010000027870@PLACEHOLDER.Invalid',
+  ])('recognises %s', (email) => {
+    expect(isPlaceholderEmail(email)).toBe(true);
+  });
+
+  it.each([
+    null,
+    '',
+    'jane@example.com',
+    'jane@notplaceholder.invalid',
+    'jane@placeholder.invalid.example.com',
+    'placeholder.invalid',
+  ])('rejects %p', (email) => {
+    expect(isPlaceholderEmail(email)).toBe(false);
   });
 });
