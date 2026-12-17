@@ -209,7 +209,7 @@ export class MpassAccountService {
     return created.id;
   }
 
-  // The mPass id is the identity; the email is an unverified label set once at creation, so it is never followed.
+  // The mPass id is the identity; the email is an unverified label, never followed, replaced only while a migration placeholder.
   private async resolveLinked(
     trx: KyselyTransaction,
     userId: string,
